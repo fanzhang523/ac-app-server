@@ -1,0 +1,24 @@
+<mjml>
+  <mj-body background-color="#f0f0f5">
+    <mj-section background-color="#ffffff" padding="40px 20px" border-radius="8px" box-shadow="0 2px 4px rgba(0, 0, 0, 0.1)">
+      <mj-column vertical-align="middle" width="100%">
+        <mj-text align="center" padding="20px 35px" font-size="24px" color="#333" font-weight="bold">{{ project_name }} - Verify Your Email</mj-text>
+        <mj-text align="center" font-size="16px" padding-left="25px" padding-right="25px" font-family="Arial, Helvetica, sans-serif" color="#555">
+          <span>Welcome to {{ project_name }}!</span>
+        </mj-text>
+        <mj-text align="center" font-size="16px" padding-left="25px" padding-right="25px" font-family="Arial, Helvetica, sans-serif" color="#555">
+          <span>To complete your registration, please verify your email address by clicking the button below:</span>
+        </mj-text>
+        <mj-button align="center" font-size="18px" background-color="#009688" border-radius="8px" color="#ffffff" href="{{ verification_link }}" padding="15px 30px">Verify Email</mj-button>
+        <mj-text align="center" font-size="16px" padding-left="25px" padding-right="25px" font-family="Arial, Helvetica, sans-serif" color="#555">
+          <span>If you did not sign up for a {{ project_name }} account, please ignore this email.</span>
+        </mj-text>
+        <mj-divider border-color="#ccc" border-width="1px"></mj-divider>
+        <mj-text align="center" font-size="14px" padding-left="25px" padding-right="25px" font-family="Arial, Helvetica, sans-serif" color="#777">
+          <span>Best regards,</span><br />
+          <span>The {{ project_name }} Team</span>
+        </mj-text>
+      </mj-column>
+    </mj-section>
+  </mj-body>
+</mjml>

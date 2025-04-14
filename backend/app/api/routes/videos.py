@@ -1,0 +1,515 @@
+import uuid
+from datetime import datetime
+from typing import Any, List
+
+from fastapi import APIRouter, HTTPException, Query, Body, UploadFile
+from pydantic import HttpUrl
+from sqlmodel import func, select
+from sqlalchemy import and_
+
+from app.api.deps import CurrentUser, SessionDep
+from app.models import Video, VideoCreate, VideoPublic, VideosPublic, VideoUpdate, Message, Tag, VideoTagAssociation, Project, ProjectVideoAssociation, User, TeamMembership
+from app.tools.azure import upload_file_to_blob_storage
+
+
+router = APIRouter()
+
+
+
+@router.get("/", response_model=VideosPublic)
+def read_videos(
+    session: SessionDep, current_user: CurrentUser, skip: int = 0, limit: int = 100
+) -> Any:
+    """
+    Retrieve videos.
+    """
+
+    if current_user.is_superuser:
+        count_statement = select(func.count()).select_from(Video)
+        count = session.exec(count_statement).one()
+        statement = select(Video).offset(skip).order_by(Video.id.desc()).limit(limit)
+        videos = session.exec(statement).all()
+    else:
+        count_statement = (
+            select(func.count())
+            .select_from(Video)
+            .where(Video.user_id == current_user.id)
+        )
+        count = session.exec(count_statement).one()
+        statement = (
+            select(Video)
+            .where(Video.user_id == current_user.id)
+            .order_by(Video.id.desc())
+            .offset(skip)
+            .limit(limit)
+        )
+        videos = session.exec(statement).all()
+        # Fetch tags for each video
+    public_videos = []
+    for video in videos:
+        tags_statement = (
+            select(Tag)
+            .join(VideoTagAssociation, VideoTagAssociation.tag_id == Tag.id)
+            .where(VideoTagAssociation.video_id == video.id)
+        )
+        tags = session.exec(tags_statement).all()
+        tag_names = [tag.name for tag in tags]
+        public_video = VideoPublic(**video.dict(), tag_names=tag_names)
+        public_videos.append(public_video)
+
+    return VideosPublic(data=public_videos, count=count)
+
+
+# get n most recent videos
+@router.get("/recent", response_model=VideosPublic)
+def read_recent_videos(
+    session: SessionDep, current_user: CurrentUser, limit: int = 3
+) -> Any:
+    """
+    Retrieve the most recent videos.
+    """
+    statement = (
+        select(Video)
+        .where(Video.user_id == current_user.id)
+        .where(Video.video_upload_dt.is_not(None))
+        .order_by(Video.video_upload_dt.desc())
+        .limit(limit)
+    )
+    videos = session.exec(statement).all()
+    public_videos = []
+    for video in videos:
+        tags_statement = (
+            select(Tag)
+            .join(VideoTagAssociation, VideoTagAssociation.tag_id == Tag.id)
+            .where(VideoTagAssociation.video_id == video.id)
+        )
+        tags = session.exec(tags_statement).all()
+        tag_names = [tag.name for tag in tags]
+        public_video = VideoPublic(**video.model_dump(), tag_names=tag_names)
+        public_videos.append(public_video)
+        
+    return VideosPublic(data=public_videos, count=len(public_videos))
+
+
+def user_has_video_access(session: SessionDep, video: Video, user: User) -> bool:
+    """
+    Check if a user has access to a video either by ownership or team membership.
+    Returns True if:
+    1. User is a superuser
+    2. User owns the video
+    3. User is in the same team as the video owner
+    """
+    if user.is_superuser or video.user_id == user.id:
+        return True
+
+    # Check team membership
+    # Get all teams that both the video owner and current user belong to
+    common_teams = session.exec(
+        select(TeamMembership.team_id)
+        .where(TeamMembership.user_id == user.id)
+        .where(TeamMembership.team_id.in_(
+            select(TeamMembership.team_id)
+            .where(TeamMembership.user_id == video.user_id)
+        ))
+    ).all()
+    
+    return len(common_teams) > 0
+
+
+@router.get("/{id}", response_model=VideoPublic)
+def read_video(session: SessionDep, current_user: CurrentUser, id: int) -> Any:
+    """
+    Get video by ID.
+    """
+    video = session.get(Video, id)
+    
+    if not video:
+        raise HTTPException(status_code=404, detail="Video not found")
+    
+    if not user_has_video_access(session, video, current_user):
+        raise HTTPException(
+            status_code=403,
+            detail="Not enough permissions"
+        )
+    
+    tags_statement = (
+        select(Tag.name)
+        .join(VideoTagAssociation, VideoTagAssociation.tag_id == Tag.id)
+        .where(VideoTagAssociation.video_id == video.id)
+    )
+    tags = session.exec(tags_statement).all()
+    public_video = VideoPublic(**video.model_dump(), tag_names=tags)
+    return public_video
+
+
+
+@router.post("/", response_model=VideoPublic)
+def create_video(
+    *,
+    session: SessionDep,
+    current_user: CurrentUser,
+    video_in: VideoCreate
+) -> Any:
+    """
+    Create new video and associate it with a project if project_id is provided.
+    """
+    video = Video.model_validate(video_in)
+    video.user_id = current_user.id  # Set the current user as the owner of the video
+    session.add(video)
+    session.commit()
+    session.refresh(video)
+
+    public_video = VideoPublic(**video.model_dump(), tag_names=[])
+    
+    # Associate video with a project if project_id is provided
+    if video_in.project_id:
+        project = session.get(Project, video_in.project_id)
+        if not project or project.user_id != current_user.id:
+            raise HTTPException(status_code=404, detail="Project not found or not owned by user")
+
+        association = ProjectVideoAssociation(project_id=video_in.project_id, video_id=video.id)
+        session.add(association)
+        session.commit()
+
+    return public_video
+
+
+@router.put("/{id}", response_model=VideoPublic)
+def update_video(
+    *,
+    session: SessionDep,
+    current_user: CurrentUser,
+    id: int,
+    video_in: VideoUpdate,
+) -> Any:
+    """
+    Update a video.
+    """
+    video = session.get(Video, id)
+    if not video:
+        raise HTTPException(status_code=404, detail="Video not found")
+    
+    if not user_has_video_access(session, video, current_user):
+        raise HTTPException(
+            status_code=403,
+            detail="Not enough permissions"
+        )
+    
+    video_data = video_in.model_dump(exclude_unset=True)
+    
+    # Handle tag updates separately
+    new_tags = video_data.pop('tags', None)
+    
+    for key, value in video_data.items():
+        setattr(video, key, value)
+    
+    if new_tags is not None:
+        # Get current tags
+        current_tags = session.exec(
+            select(Tag)
+            .join(VideoTagAssociation, VideoTagAssociation.tag_id == Tag.id)
+            .where(VideoTagAssociation.video_id == video.id)
+        ).all()
+        current_tag_names = {tag.name for tag in current_tags}
+        
+        # Determine tags to add and remove
+        tags_to_add = set(new_tags) - current_tag_names
+        tags_to_remove = current_tag_names - set(new_tags)
+        
+        # Remove tags
+        for tag_name in tags_to_remove:
+            tag = next(tag for tag in current_tags if tag.name == tag_name)
+            association = session.exec(
+                select(VideoTagAssociation)
+                .where(VideoTagAssociation.video_id == video.id)
+                .where(VideoTagAssociation.tag_id == tag.id)
+            ).one()
+            session.delete(association)
+        
+        # Add new tags
+        for tag_name in tags_to_add:
+            tag = session.exec(select(Tag).where(Tag.name == tag_name)).one_or_none()
+            if not tag:
+                tag = Tag(name=tag_name)
+                session.add(tag)
+                session.flush()  # This will assign an ID to the new tag
+            
+            association = VideoTagAssociation(video_id=video.id, tag_id=tag.id)
+            session.add(association)
+    
+    session.add(video)
+    session.commit()
+    session.refresh(video)
+    
+    # Fetch updated tags
+    tags_statement = (
+        select(Tag.name)
+        .join(VideoTagAssociation, VideoTagAssociation.tag_id == Tag.id)
+        .where(VideoTagAssociation.video_id == video.id)
+    )
+    tags = session.exec(tags_statement).all()
+    public_video = VideoPublic(**video.model_dump(), tag_names=tags)
+    return public_video
+
+
+@router.delete("/{id}", response_model=Message)
+def delete_video(session: SessionDep, current_user: CurrentUser, id: int) -> Any:
+    """
+    Soft delete a video by removing user association.
+    """
+    video = session.get(Video, id)
+    if not video:
+        raise HTTPException(status_code=404, detail="Video not found")
+    
+    if not user_has_video_access(session, video, current_user):
+        raise HTTPException(
+            status_code=403,
+            detail="Not enough permissions"
+        )
+    
+    # Remove user association instead of deleting
+    video.user_id = None
+    session.add(video)
+    session.commit()
+    return Message(message="Video unlinked from user")
+
+
+@router.post("/{video_id}/tags", response_model=Message)
+def add_tags_to_video(
+    *,
+    session: SessionDep,
+    current_user: CurrentUser,
+    video_id: int,
+    tag_names: List[str] = Body(...) 
+) -> Any:
+    """
+    Add multiple tags to a video. Create the tags if they don't exist.
+    """
+    video = session.get(Video, video_id)
+    if not video:
+        raise HTTPException(status_code=404, detail="Video not found")
+    if not current_user.is_superuser and (video.user_id != current_user.id):
+        raise HTTPException(status_code=400, detail="Not enough permissions")
+
+    for tag_name in tag_names:
+        tag = session.exec(select(Tag).where(Tag.name == tag_name)).one_or_none()
+        if not tag:
+            tag = Tag(name=tag_name)
+            session.add(tag)
+            session.commit()
+            session.refresh(tag)
+
+        association = VideoTagAssociation(video_id=video_id, tag_id=tag.id)
+        session.add(association)
+
+    session.commit()
+    session.refresh(video)
+    
+    return Message(message="Tag added")
+
+
+@router.delete("/{video_id}/tags", response_model=Message)
+def remove_tags_from_video(
+    *,
+    session: SessionDep,
+    current_user: CurrentUser,
+    video_id: int,
+    tag_names: List[str] = Query(...)
+) -> Any:
+    """
+    Remove multiple tags from a video and delete unused tags.
+    """
+    video = session.get(Video, video_id)
+    if not video:
+        raise HTTPException(status_code=404, detail="Video not found")
+    if not current_user.is_superuser and (video.user_id != current_user.id):
+        raise HTTPException(status_code=400, detail="Not enough permissions")
+
+    for tag_name in tag_names:
+        tag = session.exec(select(Tag).where(Tag.name == tag_name)).one_or_none()
+        if not tag:
+            raise HTTPException(status_code=404, detail=f"Tag '{tag_name}' not found")
+
+        association = session.exec(
+            select(VideoTagAssociation)
+            .where(VideoTagAssociation.video_id == video_id)
+            .where(VideoTagAssociation.tag_id == tag.id)
+        ).one_or_none()
+
+        if not association:
+            raise HTTPException(status_code=404, detail=f"Tag association for '{tag_name}' not found")
+
+        session.delete(association)
+
+        # Check if the tag is still associated with any videos
+        remaining_associations = session.exec(
+            select(VideoTagAssociation).where(VideoTagAssociation.tag_id == tag.id)
+        ).first()
+
+        if not remaining_associations:
+            # If no associations remain, delete the tag
+            session.delete(tag)
+
+    session.commit()
+    session.refresh(video)
+    return Message(message="Tags removed and unused tags deleted")
+
+
+@router.post("/search", response_model=VideosPublic)
+def search_videos(
+    session: SessionDep,
+    current_user: CurrentUser,
+    search_params: VideoUpdate,
+    skip: int = 0,
+    limit: int = 100
+) -> Any:
+    """
+    Search videos based on VideoUpdate fields.
+    """
+    if not current_user.is_superuser:
+        query = select(Video).where(Video.user_id == current_user.id)
+    else:
+        query = select(Video)
+
+    # Create a list to store our filter conditions
+    filters = []
+
+    for field, value in search_params.model_dump(exclude_unset=True).items():
+        if value is not None:
+            if field == 'tags':
+                for tag in value:
+                    subquery = (
+                        select(VideoTagAssociation.video_id)
+                        .join(Tag)
+                        .where(Tag.name == tag)
+                    )
+                    filters.append(Video.id.in_(subquery))
+            elif field in ['title', 'description', 'game_id']:
+                # Use ILIKE for case-insensitive partial matching
+                filters.append(getattr(Video, field).ilike(f"%{value}%"))
+            else:
+                # For other fields, use exact matching
+                filters.append(getattr(Video, field) == value)
+
+    # Apply all filters
+    if filters:
+        query = query.where(and_(*filters))
+
+    # Order by descending video ID
+    query = query.order_by(Video.id.desc())
+
+    # Count total results
+    count_query = select(func.count()).select_from(query.subquery())
+    total_count = session.exec(count_query).one()
+
+    # Apply pagination
+    query = query.offset(skip).limit(limit)
+
+    videos = session.exec(query).all()
+
+    public_videos = []
+    for video in videos:
+        tags_statement = (
+            select(Tag)
+            .join(VideoTagAssociation, VideoTagAssociation.tag_id == Tag.id)
+            .where(VideoTagAssociation.video_id == video.id)
+        )
+        tags = session.exec(tags_statement).all()
+        tag_names = [tag.name for tag in tags]
+        public_video = VideoPublic(**video.model_dump(), tag_names=tag_names)
+        public_videos.append(public_video)
+
+    return VideosPublic(data=public_videos, count=total_count)
+
+
+@router.post('/generate_link')
+def generate_link(
+    video_file: UploadFile,
+    thumbnail_file: UploadFile
+):
+    date = datetime.now().strftime("%m%d%y")
+    request_uid = f"{date}-{uuid.uuid4()}"
+    
+    try:
+        # Upload the file and get the URL
+        upload_file_to_blob_storage(video_file, request_uid, container_name="share", playable=True, thumbnail_file=thumbnail_file)
+        message = {
+            "data": {
+                "requestId": request_uid
+            },
+            "status": "success"
+        }
+        return message
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/team/{team_id}", response_model=VideosPublic)
+def read_team_videos(
+    team_id: int,
+    session: SessionDep,
+    current_user: CurrentUser,
+    skip: int = 0,
+    limit: int = 100
+) -> Any:
+    """
+    Retrieve all videos from users belonging to a specific team.
+    Only team members can access their team's videos.
+    """
+    # Check if current user is a member of this team
+    membership = session.exec(
+        select(TeamMembership)
+        .where(TeamMembership.team_id == team_id)
+        .where(TeamMembership.user_id == current_user.id)
+    ).first()
+    
+    if not membership:
+        raise HTTPException(
+            status_code=403,
+            detail="Access denied. You must be a team member to view team videos."
+        )
+
+    # Get all user IDs from the team
+    team_members_statement = (
+        select(TeamMembership.user_id)
+        .where(TeamMembership.team_id == team_id)
+    )
+    team_member_ids = session.exec(team_members_statement).all()
+
+    # Count total videos from team members
+    count_statement = (
+        select(func.count())
+        .select_from(Video)
+        .where(Video.user_id.in_(team_member_ids))
+    )
+    count = session.exec(count_statement).one()
+
+    # Get videos from team members with pagination
+    statement = (
+        select(Video)
+        .where(Video.user_id.in_(team_member_ids))
+        .order_by(Video.id.desc())
+        .offset(skip)
+        .limit(limit)
+    )
+    videos = session.exec(statement).all()
+
+    # Fetch tags for each video
+    public_videos = []
+    for video in videos:
+        tags_statement = (
+            select(Tag)
+            .join(VideoTagAssociation, VideoTagAssociation.tag_id == Tag.id)
+            .where(VideoTagAssociation.video_id == video.id)
+        )
+        tags = session.exec(tags_statement).all()
+        tag_names = [tag.name for tag in tags]
+        
+        # Create public video object with tags
+        public_video = VideoPublic(**video.model_dump(), tag_names=tag_names)
+        public_videos.append(public_video)
+
+    return VideosPublic(data=public_videos, count=count)
+
+
+

@@ -1,0 +1,443 @@
+from enum import Enum
+from sqlmodel import Field, SQLModel, Relationship, Column
+from pydantic import EmailStr
+from datetime import datetime, time
+from typing import Any, Dict, List, Optional
+from sqlalchemy import JSON
+from uuid import uuid4
+
+# =============================================================================
+# Reusable Fields
+# =============================================================================
+email_field = Field(unique=True, index=True, max_length=255)
+password_field = Field(min_length=8, max_length=40)
+title_field = Field(min_length=1, max_length=255)
+
+# =============================================================================
+# Authentication Models
+# =============================================================================
+class Token(SQLModel):
+    access_token: str
+    token_type: str = "bearer"
+
+class TokenPayload(SQLModel):
+    sub: int | None = None
+
+class NewPassword(SQLModel):
+    token: str
+    new_password: str = password_field
+
+class UpdatePassword(SQLModel):
+    current_password: str = password_field
+    new_password: str = password_field
+
+# Generic message
+class Message(SQLModel):
+    message: str
+
+# =============================================================================
+# User Models
+# =============================================================================
+class UserBase(SQLModel):
+    email: EmailStr = email_field
+    is_active: bool = True
+    is_superuser: bool = False
+    is_verified: bool = Field(default=False)  
+    full_name: str | None = Field(default=None, max_length=255)
+    username: str = Field(
+        default_factory=lambda: f"user_{uuid4().hex[:8]}", 
+        max_length=255,
+        unique=True,
+        index=True
+    )
+    tier: int | None = Field(default=1)
+    signup_dt: datetime | None = Field(default_factory=datetime.now)
+    is_onboarded: bool | None = Field(default=False)
+    is_agreement_accepted: bool | None = Field(default=False)
+    is_rated: bool | None = Field(default=False)
+    api_key: str | None = Field(default=None)
+
+class UserCreate(UserBase):
+    password: str = password_field
+
+class UserRegister(SQLModel):
+    email: EmailStr = email_field
+    password: str = password_field
+    full_name: str | None = Field(default=None, max_length=255)
+
+class UserUpdate(UserBase):
+    email: EmailStr | None = Field(default=None, max_length=255)
+    password: str | None = Field(default=None, min_length=8, max_length=40)
+
+class UserVerify(UserBase):
+    email: EmailStr | None = Field(default=None, max_length=255)
+
+class UserUpdateMe(SQLModel):
+    full_name: str | None = Field(default=None, max_length=255)
+    email: EmailStr | None = Field(default=None, max_length=255)
+    is_verified: bool | None = Field(default=False)
+    is_onboarded: bool | None = Field(default=False)
+    is_agreement_accepted: bool | None = Field(default=False)
+    is_rated: bool | None = Field(default=False)
+    api_key: str | None = Field(default=None)
+
+class TeamMembership(SQLModel, table=True):
+    team_id: int = Field(foreign_key="team.id", primary_key=True)
+    user_id: int = Field(foreign_key="user.id", primary_key=True)
+    role: str = Field(default="member")  # Can be "member" or "manager"
+    joined_at: datetime = Field(default_factory=datetime.now)
+
+class User(UserBase, table=True):
+    id: int | None = Field(default=None, primary_key=True)
+    hashed_password: str
+    teams: List["Team"] = Relationship(
+        back_populates="members",
+        link_model=TeamMembership
+    )
+    items: list["Item"] = Relationship(back_populates="user")
+    videos: list["Video"] = Relationship(back_populates="user")
+    survey: "Survey" = Relationship(back_populates="user", sa_relationship_kwargs={"uselist": False})
+    projects: list["Project"] = Relationship(back_populates="user")
+    feedback: list["Feedback"] = Relationship(back_populates="user")
+    session: list["Session"] = Relationship(back_populates="user")
+    support: list["Support"] = Relationship(back_populates="user")
+    export: list["Export"] = Relationship(back_populates="user")
+
+
+class TeamBase(SQLModel):
+    name: str = Field(max_length=255, description="Team name")
+    description: str | None = Field(default=None, max_length=500)
+    created_at: datetime = Field(default_factory=datetime.now)
+
+
+class TeamPublic(TeamBase):
+    id: int
+    managers: List["TeamMemberPublic"] = []
+    members: List["TeamMemberPublic"] = []
+
+class UserPublic(UserBase):
+    id: int
+
+class UsersPublic(SQLModel):
+    data: list[UserPublic]
+    count: int
+    
+# =============================================================================
+# Item Models
+# =============================================================================
+
+class ItemBase(SQLModel):
+    title: str = title_field
+    description: str | None = Field(default=None, max_length=255)
+
+class ItemCreate(ItemBase):
+    pass
+
+class ItemUpdate(ItemBase):
+    title: str | None = Field(default=None, min_length=1, max_length=255) 
+
+
+class Item(ItemBase, table=True):
+    id: int | None = Field(default=None, primary_key=True)
+    user_id: int | None = Field(default=None, foreign_key="user.id", nullable=False)
+    user: User | None = Relationship(back_populates="items")
+
+
+class ItemPublic(ItemBase):
+    id: int
+    user_id: int
+
+class ItemsPublic(SQLModel):
+    data: list[ItemPublic]
+    count: int
+
+# =============================================================================
+# Team Models
+# =============================================================================
+class TeamCreate(TeamBase):
+    pass
+
+class TeamUpdate(TeamBase):
+    pass
+
+class Team(TeamBase, table=True):
+    id: int | None = Field(default=None, primary_key=True)
+    members: List["User"] = Relationship(
+        back_populates="teams",
+        link_model=TeamMembership
+    )
+
+
+class TeamMemberPublic(SQLModel):
+    user_id: int
+    team_id: int
+    role: str
+    joined_at: datetime
+    user_email: str
+    user_full_name: str | None
+
+# =============================================================================
+# Project Models
+# =============================================================================
+class ProjectBase(SQLModel):
+    name: str = Field(max_length=255, description="Name of the project")
+    resolution: str | None = Field(default=None, description="Resolution of the project")
+    fps: float | None = Field(default=None, description="Frames per second of the project")
+
+class ProjectCreate(ProjectBase):
+    pass
+
+class ProjectUpdate(SQLModel):
+    name: str | None = Field(default=None, max_length=255)
+    resolution: str | None = Field(default=None)
+    fps: float | None = Field(default=None)
+
+class ProjectVideoAssociation(SQLModel, table=True):
+    project_id: str = Field(foreign_key="project.id", primary_key=True)
+    video_id: int = Field(foreign_key="video.id", primary_key=True)
+
+class Project(ProjectBase, table=True):
+    id: str = Field(
+        default_factory=lambda: f"P{uuid4().hex[:8]}", 
+        primary_key=True
+    )
+    user_id: int | None = Field(default=None, foreign_key="user.id", nullable=False)
+    user: User | None = Relationship(back_populates="projects")
+    videos: List["Video"] = Relationship(back_populates="projects", link_model=ProjectVideoAssociation)
+    export: List["Export"] = Relationship(back_populates="project")
+
+class ProjectPublic(ProjectBase):
+    id: str
+    user_id: int
+    video_ids: List[int] = []
+
+# =============================================================================
+# Video Models
+# =============================================================================
+class ProcessingStatus(str, Enum):
+    PENDING = "pending"
+    ONGOING = "ongoing"
+    FINISHED = "finished"
+    ERROR = "error"
+
+class VideoProcessingProgress(SQLModel):
+    overall: int = 0
+    video: int = 0
+    data: Dict[str, int] = Field(
+        default_factory=lambda: {"tracking": 0, "pose_estimation": 0}
+    )
+    mask: int = 0
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "overall": self.overall,
+            "video": self.video,
+            "data": self.data,
+            "mask": self.mask
+        }
+
+class VideoTagAssociation(SQLModel, table=True):
+    video_id: int = Field(foreign_key="video.id", primary_key=True)
+    tag_id: int = Field(foreign_key="tag.id", primary_key=True)
+
+class Tag(SQLModel, table=True):
+    id: Optional[int] = Field(default=None, primary_key=True)
+    name: str = Field(max_length=50, unique=True, index=True)
+    videos: List["Video"] = Relationship(back_populates="tags", link_model=VideoTagAssociation)
+
+class VideoBase(ItemBase):
+    game_id: str | None = Field(default=None, min_length=1, max_length=255)
+    title: str | None = Field(default=None, min_length=1, max_length=255)
+    video_name_extension: str | None = Field(default='mp4', min_length=1, max_length=255)
+    video_start_frame: int | None = Field(default=None)
+    video_max_frame: int | None = Field(default=None)
+    video_fps: float | None = Field(default=None)
+    video_duration: float | None = Field(default=None)
+    video_width: int | None = Field(default=None)
+    video_height: int | None = Field(default=None)
+    video_player_meta: List[Dict[str, Any]] | None = Field(
+        default_factory=list, sa_column=Column(JSON)
+    )
+    video_data_to_load: List[Dict[str, Any]] = Field(
+        default_factory=lambda: [
+            {"type": "video", "required": True, "status": ProcessingStatus.PENDING.value},
+            {"type": "data", "required": False, "status": ProcessingStatus.PENDING.value},
+            {"type": "mask", "required": False, "status": ProcessingStatus.PENDING.value}
+        ],
+        sa_column=Column(JSON)
+    )
+    video_upload_dt: datetime | None = Field(default=None)
+    video_processing_dt: datetime | None = Field(default=None)
+    video_upload_comp_dt: datetime | None = Field(default=None)
+    video_length_in_frames: int | None = Field(default=None)
+    video_processing_progress: Dict[str, Any] = Field(
+        default_factory=lambda: VideoProcessingProgress().to_dict(),
+        sa_column=Column(JSON)
+    )
+    video_processing_status: str | None = Field(default=None)
+    video_type: str | None = Field(default=None)
+
+class VideoCreate(VideoBase):
+    project_id: str | None = Field(default=None)
+
+class VideoUpdate(VideoBase):
+    tags: List[str] | None = Field(default=None)
+
+class Video(VideoBase, table=True):
+    id: int | None = Field(default=None, primary_key=True)
+    user_id: int | None = Field(default=None, foreign_key="user.id", nullable=False)
+    user: User | None = Relationship(back_populates="videos")
+    projects: List[Project] = Relationship(back_populates="videos", link_model=ProjectVideoAssociation)
+    tags: List[Tag] | None = Relationship(back_populates="videos", link_model=VideoTagAssociation)
+
+class VideoPublic(VideoBase):
+    id: int
+    user_id: int
+    tag_names: List[str]
+
+class VideosPublic(SQLModel):
+    data: list[VideoPublic]
+    count: int
+
+# =============================================================================
+# Feedback and Support Models
+# =============================================================================
+class FeedbackBase(SQLModel):
+    user_feedback: str = Field(max_length=255, description="Feedback")
+    feedback_dt: datetime | None = Field(default_factory=datetime.now)
+    ease_of_use_score: int | None = Field(default=None)
+    feature: str | None = Field(default=None)
+    feature_score: int | None = Field(default=None)
+    overall_score: int | None = Field(default=None)
+
+class FeedbackCreate(FeedbackBase):
+    pass
+
+class FeedbackUpdate(SQLModel):
+    user_feedback: str | None = Field(default=None, max_length=255)
+    feedback_dt: datetime | None = Field(default_factory=datetime.now)
+    ease_of_use_score: int | None = Field(default=None)
+    feature: str | None = Field(default=None)
+    feature_score: int | None = Field(default=None)
+    overall_score: int | None = Field(default=None)
+
+class Feedback(FeedbackBase, table=True):
+    feedback_id: int | None = Field(default=None, primary_key=True)
+    user_id: int | None = Field(default=None, foreign_key="user.id", nullable=False)
+    user: User | None = Relationship(back_populates="feedback")
+
+class SupportBase(SQLModel):
+    ticket_creation_time: datetime | None = Field(default_factory=datetime.now)
+    ticket_title: str = Field(max_length=255)
+    ticket_description: str = Field(max_length=255)
+    first_response_time: datetime | None = Field(None)
+    ticket_resolution_time: datetime | None = Field(None)
+    satisfaction_score: int | None = Field(default=None)
+    game_id: str | None = Field(default=None, max_length=255)
+
+class SupportCreate(SupportBase):
+    pass
+
+class SupportUpdate(SQLModel):
+    first_response_time: datetime | None = Field(None)
+    ticket_resolution_time: datetime | None = Field(None)
+    satisfaction_score: int | None = Field(default=None)
+
+class Support(SupportBase, table=True):
+    id: int | None = Field(default=None, primary_key=True)
+    user_id: int | None = Field(default=None, foreign_key="user.id", nullable=False)
+    user: User | None = Relationship(back_populates="support")
+
+# =============================================================================
+# Session and Export Models
+# =============================================================================
+class SessionBase(SQLModel):
+    session_start_dt: datetime | None = Field(default=None)
+    session_end_dt: datetime | None = Field(default=None)
+
+class SessionCreate(SessionBase):
+    pass
+
+class SessionUpdate(SessionBase):
+    session_end_dt: datetime | None = Field(default=None)
+
+class Session(SessionBase, table=True):
+    session_id: int | None = Field(default=None, primary_key=True)
+    user_id: int | None = Field(default=None, foreign_key="user.id", nullable=False)
+    user: User | None = Relationship(back_populates="session")
+
+class SessionPublic(SessionBase):
+    session_id: int
+    user_id: int
+
+class ExportBase(SQLModel):
+    export_dt: datetime | None = Field(None)
+    export_comp_dt: datetime | None = Field(None)
+    export_status: str = Field(max_length=255)
+    game_id: str = Field(max_length=255, default=None)
+
+class ExportCreate(ExportBase):
+    project_id: str = Field(default=None)
+
+class ExportUpdate(ExportBase):
+    export_comp_dt: datetime | None = Field(default=None)
+    export_status: str | None = Field(default=None, max_length=255)
+
+class Export(ExportBase, table=True):
+    id: int | None = Field(default=None, primary_key=True)
+    user_id: int | None = Field(default=None, foreign_key="user.id", nullable=False)
+    user: User | None = Relationship(back_populates="export")
+    project_id: str | None = Field(default=None, foreign_key="project.id")
+    project: Project | None = Relationship(back_populates="export")
+
+class ExportPublic(ExportBase):
+    id: int
+    user_id: int
+    project_id: str | None = None
+    game_id: str
+
+# =============================================================================
+# Survey Models
+# =============================================================================
+class SurveyBase(SQLModel):
+    role_in_sports: str = Field(max_length=255, description="What's your role in sports?")
+    how_heard_about: str = Field(max_length=255, description="How did you first hear about SportsBuddy.ai?")
+    prompt_to_try: str = Field(max_length=255, description="What prompted you to try the SportsBuddy.ai?")
+    share_on_social_media: bool = Field(default=False, description="Do you plan to share the content on social media?")
+    social_media_platforms: str | None = Field(default=None, max_length=255, description="If yes, which platforms will you use?")
+    age: int | None = Field(default=None, description="What's your age?")
+
+class SurveyCreate(SurveyBase):
+    pass
+
+class SurveyUpdate(SQLModel):
+    role_in_sports: str | None = Field(default=None, max_length=255, description="What's your role in sports?")
+    how_heard_about: str | None = Field(default=None, max_length=255, description="How did you first hear about SportsBuddy.ai?")
+    prompt_to_try: str | None = Field(default=None, max_length=255, description="What prompted you to try the SportsBuddy.ai?")
+    share_on_social_media: bool | None = Field(default=None, description="Do you plan to share the content on social media?")
+    social_media_platforms: str | None = Field(default=None, max_length=255, description="If yes, which platforms will you use?")
+    age: int | None = Field(default=None, description="What's your age?")
+
+
+class Survey(SurveyBase, table=True):
+    id: int | None = Field(default=None, primary_key=True)
+    user_id: int | None = Field(default=None, foreign_key="user.id", nullable=False)
+    user: User | None = Relationship(back_populates="survey")
+
+class SurveyPublic(SurveyBase):
+    id: int
+    user_id: int
+
+class UploadBase(SQLModel):
+    project_id: str | None = Field(default=None)
+    tier: int = Field(default=0)
+    sports_type: str = Field(default='basketball')
+    debug: int = Field(default=1)
+    video_trim_start: float = Field(default=-1.0)
+    video_trim_end: float = Field(default=-1.0)
+    url: Optional[str] = Field(default=None)
+    target_user_email: Optional[str] = Field(default=None)
+
+class UploadPublic(SQLModel):
+    data: Dict[str, Any]
+    status: str
