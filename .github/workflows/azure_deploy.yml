@@ -3,7 +3,7 @@ name: Build and Deploy to Azure
 on:
   push:
     branches:
-      - master
+      - main
 
 jobs:
   build-and-deploy:
@@ -34,7 +34,7 @@ jobs:
           context: ./backend
           file: ./backend/Dockerfile
           push: true
-          tags: ${{ secrets.ACR_NAME }}.azurecr.io/backend:latest
+          tags: ${{ secrets.ACR_NAME }}.azurecr.io/ac-app-service:latest
 
       - name: Azure Login
         uses: azure/login@v1
@@ -44,5 +44,5 @@ jobs:
       - name: Deploy to Azure Web App
         uses: azure/webapps-deploy@v2
         with:
-          app-name: sportsbuddy-service-v2
-          images: ${{ secrets.ACR_NAME }}.azurecr.io/backend:latest
+          app-name: athleo-creator-app-service
+          images: ${{ secrets.ACR_NAME }}.azurecr.io/ac-app-service:latest
