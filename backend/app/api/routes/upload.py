@@ -25,8 +25,8 @@ router = APIRouter()
     
 # ip addr show docker0  
 ENVIRONMENT = settings.ENVIRONMENT
-ORCHESTRATOR_APP_URL = "http://172.17.0.1:5000" if ENVIRONMENT == "local" else settings.ORCHESTRATOR_APP_URL
-BLOB_CONTAINER = "dev" if ENVIRONMENT in ("local", "staging") else "web"
+ORCHESTRATOR_APP_URL = settings.ORCHESTRATOR_APP_URL
+BLOB_CONTAINER = "video-data-dev" if ENVIRONMENT in ("local", "staging") else "video-data"
 
 
 @router.post("/videos/upload", response_model=UploadPublic)

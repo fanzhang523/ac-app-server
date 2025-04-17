@@ -10,7 +10,7 @@ from app.core.config import settings
 router = APIRouter()
 
 ENVIRONMENT = settings.ENVIRONMENT
-BLOB_CONTAINER = "dev" if ENVIRONMENT in ("local", "staging") else "web"
+BLOB_CONTAINER = "video-data-dev" if ENVIRONMENT in ("local", "staging") else "video-data"
 
 @router.get("/videos/{id}/fetch")
 def fetch_file(
