@@ -126,7 +126,7 @@ def read_video(session: SessionDep, current_user: CurrentUser, id: int) -> Any:
     if not video:
         raise HTTPException(status_code=404, detail="Video not found")
     
-    if not user_has_video_access(session, video, current_user):
+    if not (video.is_public or user_has_video_access(session, video, current_user)):
         raise HTTPException(
             status_code=403,
             detail="Not enough permissions"

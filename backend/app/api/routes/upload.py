@@ -10,7 +10,7 @@ from app.api.deps import CurrentUser, SessionDep
 from app.api.routes.videos import create_video, update_video
 from app.tools.azure import upload_file_to_blob_storage
 from app.models import Video, VideoCreate, UploadPublic, UploadBase, VideoUpdate, UserRegister
-from app.tools.queue import queue_service
+from app.tools.queue_service import queue_service
 from app.utils import download_video_from_url, generate_temp_password_email
 import asyncio
 from app.models import ProcessingStatus

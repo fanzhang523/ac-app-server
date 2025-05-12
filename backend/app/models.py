@@ -276,6 +276,7 @@ class VideoBase(ItemBase):
     )
     video_processing_status: str | None = Field(default=None)
     video_type: str | None = Field(default=None)
+    is_public: bool = Field(default=False)
 
 class VideoCreate(VideoBase):
     project_id: str | None = Field(default=None)
@@ -405,6 +406,8 @@ class SurveyBase(SQLModel):
     prompt_to_try: str = Field(max_length=255, description="What prompted you to try the SportsBuddy.ai?")
     share_on_social_media: bool = Field(default=False, description="Do you plan to share the content on social media?")
     social_media_platforms: str | None = Field(default=None, max_length=255, description="If yes, which platforms will you use?")
+    mattered_feature: List[str] | None = Field(default=None, description="What features mattered most to you?", sa_column=Column(JSON))
+    which_sports: List[str] | None = Field(default=None, description="Which sports are you interested in?", sa_column=Column(JSON))
     age: int | None = Field(default=None, description="What's your age?")
 
 class SurveyCreate(SurveyBase):
@@ -416,6 +419,8 @@ class SurveyUpdate(SQLModel):
     prompt_to_try: str | None = Field(default=None, max_length=255, description="What prompted you to try the SportsBuddy.ai?")
     share_on_social_media: bool | None = Field(default=None, description="Do you plan to share the content on social media?")
     social_media_platforms: str | None = Field(default=None, max_length=255, description="If yes, which platforms will you use?")
+    mattered_feature: List[str] | None = Field(default=None, description="What features mattered most to you?", sa_column=Column(JSON))
+    which_sports: List[str] | None = Field(default=None, description="Which sports are you interested in?", sa_column=Column(JSON))
     age: int | None = Field(default=None, description="What's your age?")
 
 
