@@ -40,6 +40,9 @@ class Message(SQLModel):
 # =============================================================================
 class UserBase(SQLModel):
     email: EmailStr = email_field
+    phone: str | None = Field(default=None, max_length=255)
+    first_name: str | None = Field(default=None, max_length=255)
+    last_name: str | None = Field(default=None, max_length=255)
     is_active: bool = True
     is_superuser: bool = False
     is_verified: bool = Field(default=False)  
@@ -62,19 +65,24 @@ class UserCreate(UserBase):
 
 class UserRegister(SQLModel):
     email: EmailStr = email_field
-    password: str = password_field
+    phone: str | None = Field(default=None, max_length=255)
+    first_name: str | None = Field(default=None, max_length=255)
+    last_name: str | None = Field(default=None, max_length=255)
     full_name: str | None = Field(default=None, max_length=255)
+    password: str = password_field
 
 class UserUpdate(UserBase):
-    email: EmailStr | None = Field(default=None, max_length=255)
-    password: str | None = Field(default=None, min_length=8, max_length=40)
+    pass
 
 class UserVerify(UserBase):
-    email: EmailStr | None = Field(default=None, max_length=255)
+    pass
 
 class UserUpdateMe(SQLModel):
     full_name: str | None = Field(default=None, max_length=255)
     email: EmailStr | None = Field(default=None, max_length=255)
+    phone: str | None = Field(default=None, max_length=255)
+    first_name: str | None = Field(default=None, max_length=255)
+    last_name: str | None = Field(default=None, max_length=255)
     is_verified: bool | None = Field(default=False)
     is_onboarded: bool | None = Field(default=False)
     is_agreement_accepted: bool | None = Field(default=False)
@@ -401,28 +409,23 @@ class ExportPublic(ExportBase):
 # Survey Models
 # =============================================================================
 class SurveyBase(SQLModel):
-    role_in_sports: str = Field(max_length=255, description="What's your role in sports?")
-    how_heard_about: str = Field(max_length=255, description="How did you first hear about SportsBuddy.ai?")
+    role_in_sports: str = Field(max_length=255, description="What's your role(s) in sports?")
+    which_sports: str = Field(max_length=255, description="Which sport are you interested in?")
     prompt_to_try: str = Field(max_length=255, description="What prompted you to try the SportsBuddy.ai?")
-    share_on_social_media: bool = Field(default=False, description="Do you plan to share the content on social media?")
-    social_media_platforms: str | None = Field(default=None, max_length=255, description="If yes, which platforms will you use?")
-    mattered_feature: List[str] | None = Field(default=None, description="What features mattered most to you?", sa_column=Column(JSON))
-    which_sports: List[str] | None = Field(default=None, description="Which sports are you interested in?", sa_column=Column(JSON))
-    age: int | None = Field(default=None, description="What's your age?")
+    mattered_feature: str | None = Field(default=None, description="What features mattered most to you?")
+    social_media_platforms: str | None = Field(default=None, max_length=255, description="If yes, which platforms will you use?")  
+    how_heard_about: str = Field(max_length=255, description="How did you first hear about SportsBuddy.ai?")
 
 class SurveyCreate(SurveyBase):
     pass
 
 class SurveyUpdate(SQLModel):
     role_in_sports: str | None = Field(default=None, max_length=255, description="What's your role in sports?")
-    how_heard_about: str | None = Field(default=None, max_length=255, description="How did you first hear about SportsBuddy.ai?")
+    which_sports: str | None = Field(default=None, description="Which sport are you interested in?")    
     prompt_to_try: str | None = Field(default=None, max_length=255, description="What prompted you to try the SportsBuddy.ai?")
-    share_on_social_media: bool | None = Field(default=None, description="Do you plan to share the content on social media?")
+    mattered_feature: str | None = Field(default=None, description="What features mattered most to you?")
     social_media_platforms: str | None = Field(default=None, max_length=255, description="If yes, which platforms will you use?")
-    mattered_feature: List[str] | None = Field(default=None, description="What features mattered most to you?", sa_column=Column(JSON))
-    which_sports: List[str] | None = Field(default=None, description="Which sports are you interested in?", sa_column=Column(JSON))
-    age: int | None = Field(default=None, description="What's your age?")
-
+    how_heard_about: str | None = Field(default=None, max_length=255, description="How did you first hear about SportsBuddy.ai?")
 
 class Survey(SurveyBase, table=True):
     id: int | None = Field(default=None, primary_key=True)
