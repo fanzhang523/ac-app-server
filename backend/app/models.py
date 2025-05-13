@@ -125,6 +125,7 @@ class TeamPublic(TeamBase):
 
 class UserPublic(UserBase):
     id: int
+    survey_completed: bool = False
 
 class UsersPublic(SQLModel):
     data: list[UserPublic]
