@@ -145,7 +145,7 @@ def read_user_me(session: SessionDep, current_user: CurrentUser) -> Any:
     user_dict = current_user.model_dump()
     
     # Check if user has filled in survey
-    user_dict["survey_completed"] = current_user.survey is not None
+    user_dict["is_survey_completed"] = current_user.survey is not None
     
     # Convert teams to TeamPublic format and add to user dict
     teams = []
