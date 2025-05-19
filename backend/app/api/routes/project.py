@@ -1,4 +1,5 @@
 from typing import Any
+from datetime import datetime
 
 from fastapi import APIRouter, HTTPException, Body
 from sqlmodel import Session, select
@@ -16,7 +17,6 @@ def read_projects(session: SessionDep, current_user: CurrentUser, skip: int = 0,
     statment = (
         select(Project)
         .where(Project.user_id == current_user.id)
-        .order_by(Project.id.desc())
         .offset(skip)
         .limit(limit)
     )
@@ -48,6 +48,12 @@ def read_project(session: SessionDep, current_user: CurrentUser, id: str) -> Any
     if not current_user.is_superuser and project.user_id != current_user.id:
         raise HTTPException(status_code=400, detail="Not enough permissions")
 
+    # Update last_opened
+    project.last_opened = datetime.now()
+    session.add(project)
+    session.commit()
+    session.refresh(project)
+
     # Fetch video IDs associated with the project
     video_ids = session.exec(
         select(ProjectVideoAssociation.video_id)
@@ -67,6 +73,7 @@ def create_project(
     """
     project = Project.model_validate(project_in)
     project.user_id = current_user.id
+    project.last_opened = datetime.now()
     session.add(project)
     session.commit()
     session.refresh(project)
@@ -90,7 +97,7 @@ def update_project(
     project_data = project_in.model_dump(exclude_unset=True)
     for key, value in project_data.items():
         setattr(project, key, value)
-    
+    project.last_opened = datetime.now()
     session.add(project)
     session.commit()
     session.refresh(project)
@@ -145,6 +152,7 @@ def add_videos_to_project(
 
         association = ProjectVideoAssociation(project_id=project_id, video_id=video_id)
         session.add(association)
+    project.last_opened = datetime.now()
     session.commit()
     session.refresh(project)
     
@@ -190,7 +198,8 @@ def remove_videos_from_project(
         if not association:
             raise HTTPException(status_code=404, detail="Video is not part of this project")
 
-    session.delete(association)
+        session.delete(association)
+    project.last_opened = datetime.now()
     session.commit()
     session.refresh(project)
 

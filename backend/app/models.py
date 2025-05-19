@@ -192,6 +192,7 @@ class ProjectBase(SQLModel):
     name: str = Field(max_length=255, description="Name of the project")
     resolution: str | None = Field(default=None, description="Resolution of the project")
     fps: float | None = Field(default=None, description="Frames per second of the project")
+    last_opened: datetime | None = Field(default=None)
 
 class ProjectCreate(ProjectBase):
     pass
@@ -200,6 +201,8 @@ class ProjectUpdate(SQLModel):
     name: str | None = Field(default=None, max_length=255)
     resolution: str | None = Field(default=None)
     fps: float | None = Field(default=None)
+    last_opened: datetime | None = Field(default=None)
+    
 
 class ProjectVideoAssociation(SQLModel, table=True):
     project_id: str = Field(foreign_key="project.id", primary_key=True)

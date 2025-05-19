@@ -99,7 +99,7 @@ def user_has_video_access(session: SessionDep, video: Video, user: User) -> bool
     2. User owns the video
     3. User is in the same team as the video owner
     """
-    if user.is_superuser or video.user_id == user.id:
+    if user.is_superuser or video.user_id == user.id or video.is_public:
         return True
 
     # Check team membership
