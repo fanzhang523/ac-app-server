@@ -451,5 +451,9 @@ class UploadBase(SQLModel):
     target_user_email: Optional[str] = Field(default=None)
 
 class UploadPublic(SQLModel):
+    data: List[Any]
+    status: str
+
+class ProgressPublic(SQLModel):
     data: Dict[str, Any]
     status: str
