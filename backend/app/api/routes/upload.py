@@ -217,11 +217,8 @@ async def upload_video(
             video_infos.append(video_meta)
             time.sleep(1)
         
-        # Return single video meta for old compatibility mode, array for new mode
-        if video_clips_data:
-            return UploadPublic(data=video_infos, status="success")
-        else:
-            return UploadPublic(data=video_infos[0], status="success")
+        # Always return array format as per UploadPublic model definition
+        return UploadPublic(data=video_infos, status="success")
     
     date = datetime.now().strftime("%m%d%y")
 
@@ -421,11 +418,8 @@ async def upload_video(
         video_infos.append(video_info)
         time.sleep(1)
     
-    # Return single video meta for old compatibility mode, array for new mode
-    if video_clips_data:
-        return UploadPublic(data=video_infos, status="success")
-    else:
-        return UploadPublic(data=video_infos[0], status="success")
+    # Always return array format as per UploadPublic model definition
+    return UploadPublic(data=video_infos, status="success")
     
     
     
