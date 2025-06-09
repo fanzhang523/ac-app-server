@@ -1,4 +1,4 @@
-from typing import Any
+from typing import Any, Dict
 from datetime import datetime
 
 from fastapi import APIRouter, HTTPException, Body
@@ -216,3 +216,52 @@ def remove_videos_from_project(
     ).all()
 
     return ProjectPublic(**project.model_dump(), video_ids=video_ids)
+
+
+@router.put("/{project_id}/edits", response_model=Message)
+def save_project_edits(
+    *,
+    session: SessionDep,
+    current_user: CurrentUser,
+    project_id: str,
+    edits_data: Dict[str, Any] = Body(...)
+) -> Any:
+    """
+    Save edit data for a project.
+    """
+    project = session.get(Project, project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    if not current_user.is_superuser and project.user_id != current_user.id:
+        raise HTTPException(status_code=400, detail="Not enough permissions")
+    
+    # Update the edits field
+    project.edits = edits_data
+    project.last_opened = datetime.now()
+    session.add(project)
+    session.commit()
+    
+    return Message(message="Project edits saved successfully")
+
+
+@router.get("/{project_id}/edits")
+def get_project_edits(
+    *,
+    session: SessionDep,
+    current_user: CurrentUser,
+    project_id: str
+) -> Any:
+    """
+    Get edit data for a project.
+    """
+    project = session.get(Project, project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    
+    # Check permissions: user owns the project, is superuser, or project is shared
+    if not (current_user.is_superuser or 
+            project.user_id == current_user.id or 
+            project.mode == ProjectMode.SHARE):
+        raise HTTPException(status_code=400, detail="Not enough permissions")
+    
+    return {"edits": project.edits or {}, "project_id": project_id}

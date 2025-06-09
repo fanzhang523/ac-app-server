@@ -208,6 +208,7 @@ class ProjectBase(SQLModel):
     fps: float | None = Field(default=None, description="Frames per second of the project")
     last_opened: datetime | None = Field(default=None)
     mode: ProjectMode = Field(default=ProjectMode.PRIVATE, description="Project visibility mode")
+    edits: Dict[str, Any] | None = Field(default=None, description="Project edit data stored as JSON", sa_column=Column(JSON))
 
 class ProjectCreate(ProjectBase):
     pass
@@ -218,6 +219,7 @@ class ProjectUpdate(SQLModel):
     fps: float | None = Field(default=None)
     last_opened: datetime | None = Field(default=None)
     mode: ProjectMode | None = Field(default=None, description="Project visibility mode")
+    edits: Dict[str, Any] | None = Field(default=None, description="Project edit data stored as JSON")
     
 
 class ProjectVideoAssociation(SQLModel, table=True):
