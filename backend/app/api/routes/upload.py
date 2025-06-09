@@ -155,7 +155,9 @@ async def upload_video(
     project_id: Optional[str] = Form(None),
     sports_type: str = Form(...),
     debug: int = Form(0),
-    video_clips_data: str = Form(...),
+    video_clips_data: Optional[str] = Form(None),
+    video_trim_start: float = Form(-1.0),
+    video_trim_end: float = Form(-1.0),
     url: Optional[str] = Form(None),
     video_file: Optional[UploadFile] = File(None),
     target_user_email: Optional[str] = Form(None),
@@ -164,47 +166,62 @@ async def upload_video(
     if debug:
         # Return fake video meta for debug mode
         date = datetime.now().strftime("%m%d%y")
-        video_id = f"{date}-{uuid.uuid4()}"
         
-        video_create = VideoCreate(
-            title="testVideo",
-            game_id=video_id,
-            user_id=current_user.id,
-            video_upload_dt=datetime.now(),
-            project_id=project_id
-        )
-        _ = create_video(
-            session=session, 
-            current_user=current_user, 
-            video_in=video_create
-        )
-        video_meta = {
-            'id': video_id,
-            "name": "Branding",
-            'version': '0',
-            'start_frame': 0,
-            'max_frame': 359,
-            'fps': 60, 
-            'duration': 5,
-            'width': 1920,
-            'height': 1080,
-            'player_meta': [],
-            "toLoad": [
-                {
-                    "type": "video",
-                    "required": True
-                },
-                {
-                    "type": "data",
-                    "required": False
-                },
-                {
-                    "type": "mask",
-                    "required": False
-                }
-            ]
-        }
-        return UploadPublic(data=[video_meta], status="success")
+        video_infos = []
+        for i in range(video_count):
+            video_id = f"{date}-{uuid.uuid4()}"
+            
+            if video_clips_data and has_trimming:
+                video_name = clips[i].get("name", f"testVideo-{i+1}")
+            else:
+                video_name = "testVideo"
+            
+            video_create = VideoCreate(
+                title=video_name,
+                game_id=video_id,
+                user_id=current_user.id,
+                video_upload_dt=datetime.now(),
+                project_id=project_id
+            )
+            _ = create_video(
+                session=session, 
+                current_user=current_user, 
+                video_in=video_create
+            )
+            video_meta = {
+                'id': video_id,
+                "name": "Branding",
+                'version': '0',
+                'start_frame': 0,
+                'max_frame': 359,
+                'fps': 60, 
+                'duration': 5,
+                'width': 1920,
+                'height': 1080,
+                'player_meta': [],
+                "toLoad": [
+                    {
+                        "type": "video",
+                        "required": True
+                    },
+                    {
+                        "type": "data",
+                        "required": False
+                    },
+                    {
+                        "type": "mask",
+                        "required": False
+                    }
+                ]
+            }
+            video_infos.append(video_meta)
+            time.sleep(1)
+        
+        # Return single video meta for old compatibility mode, array for new mode
+        if video_clips_data:
+            return UploadPublic(data=video_infos, status="success")
+        else:
+            return UploadPublic(data=video_infos[0], status="success")
     
     date = datetime.now().strftime("%m%d%y")
 
@@ -254,12 +271,20 @@ async def upload_video(
     if target_user_email:
         current_user = create_new_user_from_email(target_user_email, session)
     
-    video_clips_data = json.loads(video_clips_data)
-    clips = video_clips_data.get("clips", [])
-    clip_count = video_clips_data.get("count", 0)
-    has_trimming = video_clips_data.get("hasTrimming", False)
-    
-    video_count = 1 if not has_trimming and clip_count == 0 else clip_count
+    # Handle compatibility mode: support both old single video mode and new clips mode
+    if video_clips_data:
+        # New clips mode
+        video_clips_parsed = json.loads(video_clips_data)
+        clips = video_clips_parsed.get("clips", [])
+        clip_count = video_clips_parsed.get("count", 0)
+        has_trimming = video_clips_parsed.get("hasTrimming", False)
+        video_count = 1 if not has_trimming and clip_count == 0 else clip_count
+    else:
+        # Old compatibility mode - single video with optional trim
+        clips = []
+        clip_count = 0
+        has_trimming = video_trim_start != -1.0 or video_trim_end != -1.0
+        video_count = 1
     
     # Read file content once to avoid file pointer issues
     file_ext = video_file.filename.split('.')[-1]
@@ -268,19 +293,27 @@ async def upload_video(
     video_infos = []
     
     for i in range(video_count):
-        if has_trimming:
-            video_trim_start = clips[i].get("startTime", -1.0)
-            video_trim_end = clips[i].get("endTime", -1.0)
+        if video_clips_data and has_trimming:
+            # New clips mode with trimming
+            video_trim_start_current = clips[i].get("startTime", -1.0)
+            video_trim_end_current = clips[i].get("endTime", -1.0)
             video_name = clips[i].get("name", f"{video_file.filename}-{i+1}")
             video_tags = clips[i].get("tags", [])
+        elif video_clips_data:
+            # New clips mode without trimming
+            video_trim_start_current = -1.0
+            video_trim_end_current = -1.0
+            video_name = video_file.filename
+            video_tags = []
         else:
-            video_trim_start = -1.0
-            video_trim_end = -1.0
+            # Old compatibility mode
+            video_trim_start_current = video_trim_start
+            video_trim_end_current = video_trim_end
             video_name = video_file.filename
             video_tags = []
             
-        print(f"[Video trim start: {video_trim_start}].")
-        print(f"[Video trim end: {video_trim_end}].")
+        print(f"[Video trim start: {video_trim_start_current}].")
+        print(f"[Video trim end: {video_trim_end_current}].")
         print(f"[Video name: {video_name}].")
         print(f"[Video tags: {video_tags}].")
     
@@ -290,8 +323,8 @@ async def upload_video(
             tier=current_user.tier,
             sports_type=sports_type,
             debug=debug,
-            video_trim_start=video_trim_start,
-            video_trim_end=video_trim_end,
+            video_trim_start=video_trim_start_current,
+            video_trim_end=video_trim_end_current,
             url=url,
             target_user_email=target_user_email
         )
@@ -388,7 +421,11 @@ async def upload_video(
         video_infos.append(video_info)
         time.sleep(1)
     
-    return UploadPublic(data=video_infos, status="success")
+    # Return single video meta for old compatibility mode, array for new mode
+    if video_clips_data:
+        return UploadPublic(data=video_infos, status="success")
+    else:
+        return UploadPublic(data=video_infos[0], status="success")
     
     
     
