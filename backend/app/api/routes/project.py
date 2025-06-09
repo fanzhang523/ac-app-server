@@ -5,7 +5,7 @@ from fastapi import APIRouter, HTTPException, Body
 from sqlmodel import Session, select
 from sqlalchemy import delete
 from app.api.deps import CurrentUser, SessionDep
-from app.models import Project, ProjectCreate, ProjectPublic, ProjectUpdate, Message, Video, ProjectVideoAssociation
+from app.models import Project, ProjectCreate, ProjectPublic, ProjectUpdate, Message, Video, ProjectVideoAssociation, ProjectMode
 from app.api.routes.videos import user_has_video_access
 router = APIRouter()
 
@@ -41,18 +41,24 @@ def read_projects(session: SessionDep, current_user: CurrentUser, skip: int = 0,
 def read_project(session: SessionDep, current_user: CurrentUser, id: str) -> Any:
     """
     Get a specific project by ID, including all associated video IDs.
+    Users can access their own projects or shared projects.
     """
     project = session.get(Project, id)
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
-    if not current_user.is_superuser and project.user_id != current_user.id:
+    
+    # Check permissions: user owns the project, is superuser, or project is shared
+    if not (current_user.is_superuser or 
+            project.user_id == current_user.id or 
+            project.mode == ProjectMode.SHARE):
         raise HTTPException(status_code=400, detail="Not enough permissions")
 
-    # Update last_opened
-    project.last_opened = datetime.now()
-    session.add(project)
-    session.commit()
-    session.refresh(project)
+    # Only update last_opened if user owns the project
+    if project.user_id == current_user.id:
+        project.last_opened = datetime.now()
+        session.add(project)
+        session.commit()
+        session.refresh(project)
 
     # Fetch video IDs associated with the project
     video_ids = session.exec(

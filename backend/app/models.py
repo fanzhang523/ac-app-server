@@ -14,6 +14,20 @@ password_field = Field(min_length=8, max_length=40)
 title_field = Field(min_length=1, max_length=255)
 
 # =============================================================================
+# Enums
+# =============================================================================
+class ProcessingStatus(str, Enum):
+    PENDING = "pending"
+    ONGOING = "ongoing"
+    FINISHED = "finished"
+    ERROR = "error"
+
+class ProjectMode(str, Enum):
+    PRIVATE = "private"
+    SHARE = "share"
+    PUBLIC = "public"
+
+# =============================================================================
 # Authentication Models
 # =============================================================================
 class Token(SQLModel):
@@ -193,6 +207,7 @@ class ProjectBase(SQLModel):
     resolution: str | None = Field(default=None, description="Resolution of the project")
     fps: float | None = Field(default=None, description="Frames per second of the project")
     last_opened: datetime | None = Field(default=None)
+    mode: ProjectMode = Field(default=ProjectMode.PRIVATE, description="Project visibility mode")
 
 class ProjectCreate(ProjectBase):
     pass
@@ -202,6 +217,7 @@ class ProjectUpdate(SQLModel):
     resolution: str | None = Field(default=None)
     fps: float | None = Field(default=None)
     last_opened: datetime | None = Field(default=None)
+    mode: ProjectMode | None = Field(default=None, description="Project visibility mode")
     
 
 class ProjectVideoAssociation(SQLModel, table=True):
