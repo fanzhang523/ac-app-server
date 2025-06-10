@@ -431,23 +431,23 @@ class ExportPublic(ExportBase):
 # Survey Models
 # =============================================================================
 class SurveyBase(SQLModel):
-    role_in_sports: str = Field(max_length=255, description="What's your role(s) in sports?")
-    which_sports: str = Field(max_length=255, description="Which sport are you interested in?")
-    prompt_to_try: str = Field(max_length=255, description="What prompted you to try the SportsBuddy.ai?")
-    mattered_feature: str | None = Field(default=None, description="What features mattered most to you?")
-    social_media_platforms: str | None = Field(default=None, max_length=255, description="If yes, which platforms will you use?")  
-    how_heard_about: str = Field(max_length=255, description="How did you first hear about SportsBuddy.ai?")
+    role_in_sports: str = Field(max_length=1000, description="What's your role(s) in sports?")
+    which_sports: str = Field(max_length=1000, description="Which sport are you interested in?")
+    prompt_to_try: str = Field(max_length=1000, description="What prompted you to try the SportsBuddy.ai?")
+    mattered_feature: str | None = Field(default=None, max_length=1000, description="What features mattered most to you?")
+    social_media_platforms: str | None = Field(default=None, max_length=1000, description="If yes, which platforms will you use?")  
+    how_heard_about: str = Field(max_length=1000, description="How did you first hear about SportsBuddy.ai?")
 
 class SurveyCreate(SurveyBase):
     pass
 
 class SurveyUpdate(SQLModel):
-    role_in_sports: str | None = Field(default=None, max_length=255, description="What's your role in sports?")
-    which_sports: str | None = Field(default=None, description="Which sport are you interested in?")    
-    prompt_to_try: str | None = Field(default=None, max_length=255, description="What prompted you to try the SportsBuddy.ai?")
-    mattered_feature: str | None = Field(default=None, description="What features mattered most to you?")
-    social_media_platforms: str | None = Field(default=None, max_length=255, description="If yes, which platforms will you use?")
-    how_heard_about: str | None = Field(default=None, max_length=255, description="How did you first hear about SportsBuddy.ai?")
+    role_in_sports: str | None = Field(default=None, max_length=1000, description="What's your role in sports?")
+    which_sports: str | None = Field(default=None, max_length=1000, description="Which sport are you interested in?")    
+    prompt_to_try: str | None = Field(default=None, max_length=1000, description="What prompted you to try the SportsBuddy.ai?")
+    mattered_feature: str | None = Field(default=None, max_length=1000, description="What features mattered most to you?")
+    social_media_platforms: str | None = Field(default=None, max_length=1000, description="If yes, which platforms will you use?")
+    how_heard_about: str | None = Field(default=None, max_length=1000, description="How did you first hear about SportsBuddy.ai?")
 
 class Survey(SurveyBase, table=True):
     id: int | None = Field(default=None, primary_key=True)
