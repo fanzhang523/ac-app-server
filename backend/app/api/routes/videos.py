@@ -8,7 +8,7 @@ from sqlmodel import func, select
 from sqlalchemy import and_
 
 from app.api.deps import CurrentUser, SessionDep
-from app.models import Video, VideoCreate, VideoPublic, VideosPublic, VideoUpdate, Message, Tag, VideoTagAssociation, Project, ProjectVideoAssociation, User, TeamMembership
+from app.models import Video, VideoCreate, VideoPublic, VideosPublic, VideoUpdate, Message, Tag, VideoTagAssociation, Project, ProjectVideoAssociation, User, TeamMembership, ProjectMode
 from app.tools.azure import upload_file_to_blob_storage
 
 
@@ -91,16 +91,37 @@ def read_recent_videos(
     return VideosPublic(data=public_videos, count=len(public_videos))
 
 
-def user_has_video_access(session: SessionDep, video: Video, user: User) -> bool:
+def user_has_video_access(session: SessionDep, video: Video, user: User, project_id: str = None) -> bool:
     """
-    Check if a user has access to a video either by ownership or team membership.
+    Check if a user has access to a video either by ownership, team membership, or project access.
     Returns True if:
     1. User is a superuser
     2. User owns the video
-    3. User is in the same team as the video owner
+    3. Video is globally public
+    4. User is in the same team as the video owner
+    5. Video is accessible through a public/shared project (if project_id is provided)
     """
     if user.is_superuser or video.user_id == user.id or video.is_public:
         return True
+
+    # Check project-based access if project_id is provided
+    if project_id:
+        project = session.get(Project, project_id)
+        if project:
+            # Check if the video is associated with this project
+            video_in_project = session.exec(
+                select(ProjectVideoAssociation)
+                .where(ProjectVideoAssociation.project_id == project_id)
+                .where(ProjectVideoAssociation.video_id == video.id)
+            ).first()
+            
+            if video_in_project:
+                # If project is public, anyone can access
+                if project.mode == ProjectMode.PUBLIC:
+                    return True
+                # If project is shared, allow access (you can add more specific logic here)
+                elif project.mode == ProjectMode.SHARE:
+                    return True
 
     # Check team membership
     # Get all teams that both the video owner and current user belong to
@@ -117,16 +138,16 @@ def user_has_video_access(session: SessionDep, video: Video, user: User) -> bool
 
 
 @router.get("/{id}", response_model=VideoPublic)
-def read_video(session: SessionDep, current_user: CurrentUser, id: int) -> Any:
+def read_video(session: SessionDep, current_user: CurrentUser, id: int, project_id: str = None) -> Any:
     """
-    Get video by ID.
+    Get video by ID. Optionally pass project_id to enable project-based access.
     """
     video = session.get(Video, id)
     
     if not video:
         raise HTTPException(status_code=404, detail="Video not found")
     
-    if not (video.is_public or user_has_video_access(session, video, current_user)):
+    if not (video.is_public or user_has_video_access(session, video, current_user, project_id)):
         raise HTTPException(
             status_code=403,
             detail="Not enough permissions"

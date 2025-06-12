@@ -1,6 +1,6 @@
 from fastapi import APIRouter
 
-from app.api.routes import items, login, users, utils, videos, survey, sessions, export, support, feedback, fetch, upload, project, teams
+from app.api.routes import items, login, users, utils, videos, survey, sessions, export, support, feedback, fetch, upload, project, teams, comments
 
 api_router = APIRouter()
 api_router.include_router(login.router, tags=["login"])
@@ -17,3 +17,4 @@ api_router.include_router(project.router, prefix="/projects", tags=["project"])
 api_router.include_router(fetch.router, tags=["fetch"])
 api_router.include_router(upload.router, tags=["upload"])
 api_router.include_router(teams.router, prefix="/teams", tags=["teams"])
+api_router.include_router(comments.router, prefix="/comments", tags=["comments"])

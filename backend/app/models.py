@@ -235,6 +235,7 @@ class Project(ProjectBase, table=True):
     user: User | None = Relationship(back_populates="projects")
     videos: List["Video"] = Relationship(back_populates="projects", link_model=ProjectVideoAssociation)
     export: List["Export"] = Relationship(back_populates="project")
+    comments: List["Comment"] = Relationship(back_populates="project")
 
 class ProjectPublic(ProjectBase):
     id: str
@@ -475,3 +476,38 @@ class UploadPublic(SQLModel):
 class ProgressPublic(SQLModel):
     data: Dict[str, Any]
     status: str
+
+# =============================================================================
+# Comment Models
+# =============================================================================
+class CommentBase(SQLModel):
+    text: str = Field(max_length=1000, description="Comment text")
+    timestamp: int = Field(description="Frame number where comment is pinned")
+    author_name: str = Field(max_length=255, description="Name of comment author")
+    author_avatar: str | None = Field(default=None, max_length=500, description="Avatar URL")
+    created_at: datetime = Field(default_factory=datetime.now)
+
+class CommentCreate(CommentBase):
+    project_id: str = Field(description="Project ID this comment belongs to")
+
+class CommentUpdate(SQLModel):
+    text: str | None = Field(default=None, max_length=1000)
+    timestamp: int | None = Field(default=None, description="Frame number where comment is pinned")
+
+class Comment(CommentBase, table=True):
+    id: str = Field(
+        default_factory=lambda: f"C{uuid4().hex[:8]}", 
+        primary_key=True
+    )
+    project_id: str = Field(foreign_key="project.id", nullable=False)
+    
+    # Relationship
+    project: Project | None = Relationship(back_populates="comments")
+
+class CommentPublic(CommentBase):
+    id: str
+    project_id: str
+
+class CommentsPublic(SQLModel):
+    data: list[CommentPublic]
+    count: int

@@ -5,10 +5,12 @@ from fastapi.routing import APIRoute
 from starlette.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
 from loguru import logger
+import socketio
 
 from app.api.main import api_router
 from app.core.config import settings
 from app.tools.progress_handler import start_progress_consumer
+from app.socket_manager import sio
 
 
 def custom_generate_unique_id(route: APIRoute) -> str:
@@ -58,3 +60,6 @@ if settings.BACKEND_CORS_ORIGINS:
     )
 
 app.include_router(api_router, prefix=settings.API_V1_STR)
+
+# Integrate Socket.IO with FastAPI
+app = socketio.ASGIApp(sio, other_asgi_app=app, socketio_path="socket.io")

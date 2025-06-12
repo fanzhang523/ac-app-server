@@ -31,6 +31,7 @@ google-auth-oauthlib = "^1.2.1"
 azure-storage-blob = "^12.24.0"
 redis = "^5.2.1"
 loguru = "^0.7.3"
+python-socketio = "^5.13.0"
 
 [tool.poetry.group.dev.dependencies]
 pytest = "^7.4.3"
