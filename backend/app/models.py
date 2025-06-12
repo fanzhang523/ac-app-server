@@ -482,7 +482,7 @@ class ProgressPublic(SQLModel):
 # =============================================================================
 class CommentBase(SQLModel):
     text: str = Field(max_length=1000, description="Comment text")
-    timestamp: int = Field(description="Frame number where comment is pinned")
+    timestamp: int | None = Field(default=None, description="Frame number where comment is pinned (optional)")
     author_name: str = Field(max_length=255, description="Name of comment author")
     author_avatar: str | None = Field(default=None, max_length=500, description="Avatar URL")
     created_at: datetime = Field(default_factory=datetime.now)
@@ -492,7 +492,7 @@ class CommentCreate(CommentBase):
 
 class CommentUpdate(SQLModel):
     text: str | None = Field(default=None, max_length=1000)
-    timestamp: int | None = Field(default=None, description="Frame number where comment is pinned")
+    timestamp: int | None = Field(default=None, description="Frame number where comment is pinned (optional)")
 
 class Comment(CommentBase, table=True):
     id: str = Field(

@@ -100,7 +100,7 @@ class CommentSocketManager:
                 # Create comment
                 comment = Comment(
                     text=comment_data['text'],
-                    timestamp=comment_data['timestamp'],
+                    timestamp=comment_data.get('timestamp'),  # Can be None for general comments
                     author_name=comment_data['authorName'],
                     author_avatar=comment_data.get('authorAvatar'),
                     project_id=comment_data['projectId'],
@@ -119,7 +119,8 @@ class CommentSocketManager:
                     'authorName': comment.author_name,
                     'authorAvatar': comment.author_avatar,
                     'projectId': comment.project_id,
-                    'createdAt': comment.created_at.isoformat()
+                    'createdAt': comment.created_at.isoformat(),
+                    'isPinned': comment.timestamp is not None  # Derived from timestamp
                 }
                 
                 await sio.emit(
@@ -180,7 +181,8 @@ class CommentSocketManager:
                         'authorName': comment.author_name,
                         'authorAvatar': comment.author_avatar,
                         'projectId': comment.project_id,
-                        'createdAt': comment.created_at.isoformat()
+                        'createdAt': comment.created_at.isoformat(),
+                        'isPinned': comment.timestamp is not None  # Derived from timestamp
                     }
                     for comment in comments
                 ]
