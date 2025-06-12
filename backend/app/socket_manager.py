@@ -5,10 +5,15 @@ from sqlmodel import Session, select
 from app.core.db import engine
 from app.models import Comment, CommentCreate, Project
 from datetime import datetime
+from app.core.config import settings
 
-# Create Socket.IO server
+# Create Socket.IO server with proper CORS configuration
+cors_origins = []
+if settings.BACKEND_CORS_ORIGINS:
+    cors_origins = [str(origin).strip("/") for origin in settings.BACKEND_CORS_ORIGINS]
+
 sio = socketio.AsyncServer(
-    cors_allowed_origins="*",  # Configure this properly for production
+    cors_allowed_origins=cors_origins or ["*"],
     async_mode='asgi',
     logger=True,
     engineio_logger=True
