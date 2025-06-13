@@ -35,7 +35,9 @@ sio = socketio.AsyncServer(
     async_mode='asgi',
     logger=True,
     engineio_logger=True,
-    cors_credentials=True
+    cors_credentials=True,
+    allow_upgrades=True,
+    max_http_buffer_size=1000000
 )
 
 # In-memory storage for active connections
@@ -322,7 +324,11 @@ async def connect(sid, environ, auth):
     logger.info(f"  User-Agent: {user_agent}")
     logger.info(f"  Referer: {referer}")
     
-    await sio.emit('connected', {'status': 'connected'}, room=sid)
+    try:
+        await sio.emit('connected', {'status': 'connected'}, room=sid)
+        logger.info(f"Successfully sent connected event to {sid}")
+    except Exception as e:
+        logger.error(f"Failed to send connected event to {sid}: {e}")
 
 @sio.on('connect_error')
 async def connect_error(sid, data):
@@ -376,4 +382,9 @@ async def handle_ping(sid, data):
 # Periodic cleanup task (you'll need to set this up in your main app)
 async def periodic_session_cleanup():
     """Run this periodically to clean up expired sessions"""
-    await socket_manager.cleanup_expired_sessions() 
+    await socket_manager.cleanup_expired_sessions()
+
+# Add error handler for any unhandled Socket.IO errors
+@sio.on('*')
+async def catch_all(event, sid, data):
+    logger.info(f"Received event '{event}' from {sid} with data: {data}") 

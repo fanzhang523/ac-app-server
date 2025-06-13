@@ -86,5 +86,9 @@ if settings.BACKEND_CORS_ORIGINS:
 
 app.include_router(api_router, prefix=settings.API_V1_STR)
 
-# Integrate Socket.IO with FastAPI
-app = socketio.ASGIApp(sio, other_asgi_app=app, socketio_path="socket.io")
+# Important: Create the ASGI app LAST to ensure Socket.IO gets priority over middleware
+# This ensures Socket.IO handles its own CORS for /socket.io/* paths
+socket_app = socketio.ASGIApp(sio, other_asgi_app=app, socketio_path="socket.io")
+
+# The final app is the Socket.IO ASGI app
+app = socket_app

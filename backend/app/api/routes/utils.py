@@ -27,6 +27,34 @@ def test_email(email_to: EmailStr) -> Message:
     return Message(message="Test email sent")
 
 
+@router.post("/test-socket-packet/")
+def test_socket_packet(request: Request) -> dict:
+    """
+    Test endpoint to debug Socket.IO packet handling.
+    """
+    # Get raw body
+    import asyncio
+    
+    async def get_body():
+        return await request.body()
+    
+    try:
+        body = asyncio.run(get_body())
+        body_str = body.decode('utf-8') if body else "No body"
+    except Exception as e:
+        body_str = f"Error reading body: {e}"
+    
+    return {
+        "message": "Socket.IO packet test",
+        "method": request.method,
+        "url": str(request.url),
+        "headers": dict(request.headers),
+        "query_params": dict(request.query_params),
+        "body": body_str,
+        "body_length": len(body) if 'body' in locals() else 0
+    }
+
+
 @router.get("/socket-io-debug/")
 def socket_io_debug(request: Request) -> dict:
     """
