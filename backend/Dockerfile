@@ -2,11 +2,6 @@ FROM tiangolo/uvicorn-gunicorn-fastapi:python3.10
 
 WORKDIR /app/
 
-# Configure gunicorn for Socket.IO compatibility
-# Socket.IO requires sticky sessions, so we use 1 worker
-ENV WEB_CONCURRENCY=1
-ENV MAX_WORKERS=1
-
 # Install Poetry
 RUN curl -sSL https://install.python-poetry.org | POETRY_HOME=/opt/poetry python && \
     cd /usr/local/bin && \

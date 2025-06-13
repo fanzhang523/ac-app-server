@@ -11,24 +11,8 @@ from app.core.config import settings
 cors_origins = []
 if settings.BACKEND_CORS_ORIGINS:
     cors_origins = [str(origin).strip("/") for origin in settings.BACKEND_CORS_ORIGINS]
-    logger.info(f"Socket.IO CORS origins configured: {cors_origins}")
-else:
-    logger.info("Socket.IO CORS origins not configured, allowing all origins")
 
-# Add common frontend origins if not already present
-common_frontend_origins = [
-    f"https://{settings.DOMAIN}",
-    f"http://{settings.DOMAIN}",
-    "https://athleo.ai",
-    "https://www.athleo.ai"
-]
 
-# Only add these if we have specific CORS origins configured
-if cors_origins:
-    for origin in common_frontend_origins:
-        if origin not in cors_origins:
-            cors_origins.append(origin)
-    logger.info(f"Socket.IO CORS origins after adding common origins: {cors_origins}")
 
 sio = socketio.AsyncServer(
     cors_allowed_origins=cors_origins or ["*"],
@@ -314,16 +298,6 @@ socket_manager = CommentSocketManager()
 # Socket.IO event handlers
 @sio.on('connect')
 async def connect(sid, environ, auth):
-    # Log connection details for debugging
-    origin = environ.get('HTTP_ORIGIN', 'Unknown')
-    user_agent = environ.get('HTTP_USER_AGENT', 'Unknown')
-    referer = environ.get('HTTP_REFERER', 'Unknown')
-    
-    logger.info(f"Client connected: {sid}")
-    logger.info(f"  Origin: {origin}")
-    logger.info(f"  User-Agent: {user_agent}")
-    logger.info(f"  Referer: {referer}")
-    
     try:
         await sio.emit('connected', {'status': 'connected'}, room=sid)
         logger.info(f"Successfully sent connected event to {sid}")
