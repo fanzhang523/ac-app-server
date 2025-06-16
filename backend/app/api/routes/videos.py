@@ -123,18 +123,21 @@ def user_has_video_access(session: SessionDep, video: Video, user: User, project
                 elif project.mode == ProjectMode.SHARE:
                     return True
 
-    # Check team membership
-    # Get all teams that both the video owner and current user belong to
-    common_teams = session.exec(
-        select(TeamMembership.team_id)
-        .where(TeamMembership.user_id == user.id)
-        .where(TeamMembership.team_id.in_(
+    # Check team membership (only if video has a user_id)
+    if video.user_id:
+        # Get all teams that both the video owner and current user belong to
+        common_teams = session.exec(
             select(TeamMembership.team_id)
-            .where(TeamMembership.user_id == video.user_id)
-        ))
-    ).all()
+            .where(TeamMembership.user_id == user.id)
+            .where(TeamMembership.team_id.in_(
+                select(TeamMembership.team_id)
+                .where(TeamMembership.user_id == video.user_id)
+            ))
+        ).all()
+        
+        return len(common_teams) > 0
     
-    return len(common_teams) > 0
+    return False
 
 
 @router.get("/{id}", response_model=VideoPublic)
@@ -276,7 +279,8 @@ def update_video(
 @router.delete("/{id}", response_model=Message)
 def delete_video(session: SessionDep, current_user: CurrentUser, id: int) -> Any:
     """
-    Soft delete a video by removing user association.
+    Soft delete a video by removing user association and unlinking from projects.
+    Tags are preserved for potential recovery.
     """
     video = session.get(Video, id)
     if not video:
@@ -288,11 +292,20 @@ def delete_video(session: SessionDep, current_user: CurrentUser, id: int) -> Any
             detail="Not enough permissions"
         )
     
-    # Remove user association instead of deleting
+    # Remove all project associations
+    project_associations = session.exec(
+        select(ProjectVideoAssociation)
+        .where(ProjectVideoAssociation.video_id == video.id)
+    ).all()
+    
+    for association in project_associations:
+        session.delete(association)
+    
+    # Remove user association (tags are preserved)
     video.user_id = None
     session.add(video)
     session.commit()
-    return Message(message="Video unlinked from user")
+    return Message(message="Video soft deleted: removed from user and projects, tags preserved")
 
 
 @router.post("/{video_id}/tags", response_model=Message)
@@ -309,7 +322,7 @@ def add_tags_to_video(
     video = session.get(Video, video_id)
     if not video:
         raise HTTPException(status_code=404, detail="Video not found")
-    if not current_user.is_superuser and (video.user_id != current_user.id):
+    if not current_user.is_superuser and (video.user_id != current_user.id or video.user_id is None):
         raise HTTPException(status_code=400, detail="Not enough permissions")
 
     for tag_name in tag_names:
@@ -343,7 +356,7 @@ def remove_tags_from_video(
     video = session.get(Video, video_id)
     if not video:
         raise HTTPException(status_code=404, detail="Video not found")
-    if not current_user.is_superuser and (video.user_id != current_user.id):
+    if not current_user.is_superuser and (video.user_id != current_user.id or video.user_id is None):
         raise HTTPException(status_code=400, detail="Not enough permissions")
 
     for tag_name in tag_names:

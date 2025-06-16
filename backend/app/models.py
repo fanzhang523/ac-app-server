@@ -317,14 +317,14 @@ class VideoUpdate(VideoBase):
 
 class Video(VideoBase, table=True):
     id: int | None = Field(default=None, primary_key=True)
-    user_id: int | None = Field(default=None, foreign_key="user.id", nullable=False)
+    user_id: int | None = Field(default=None, foreign_key="user.id", nullable=True)
     user: User | None = Relationship(back_populates="videos")
     projects: List[Project] = Relationship(back_populates="videos", link_model=ProjectVideoAssociation)
     tags: List[Tag] | None = Relationship(back_populates="videos", link_model=VideoTagAssociation)
 
 class VideoPublic(VideoBase):
     id: int
-    user_id: int
+    user_id: int | None
     tag_names: List[str]
 
 class VideosPublic(SQLModel):
