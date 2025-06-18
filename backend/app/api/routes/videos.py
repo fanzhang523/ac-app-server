@@ -157,12 +157,13 @@ def read_video(session: SessionDep, current_user: CurrentUser, id: int, project_
         )
     
     tags_statement = (
-        select(Tag.name)
+        select(Tag)
         .join(VideoTagAssociation, VideoTagAssociation.tag_id == Tag.id)
         .where(VideoTagAssociation.video_id == video.id)
     )
     tags = session.exec(tags_statement).all()
-    public_video = VideoPublic(**video.model_dump(), tag_names=tags)
+    tag_names = [tag.name for tag in tags]
+    public_video = VideoPublic(**video.model_dump(), tag_names=tag_names)
     return public_video
 
 
