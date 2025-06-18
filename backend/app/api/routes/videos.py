@@ -206,7 +206,12 @@ def create_video(
             tag_names.append(tag_name)
         session.commit()
 
-    public_video = VideoPublic(**video.model_dump(), tag_names=tag_names)
+     # Prepare public video data
+    video_data_for_public = video.model_dump(mode="python")
+    video_data_for_public["id"] = video.id
+    video_data_for_public["user_id"] = video.user_id
+
+    public_video = VideoPublic(**video_data_for_public, tag_names=tag_names)
     
     # Associate video with a project if project_id is provided
     if video_in.project_id:
