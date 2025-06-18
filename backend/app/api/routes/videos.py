@@ -177,7 +177,14 @@ def create_video(
     """
     Create new video and associate it with a project if project_id is provided.
     """
-    video = Video.model_validate(video_in)
+    # Extract tags before validation to avoid SQLAlchemy relationship issues
+    tags_list = video_in.tags
+    
+    # Create a dict from video_in excluding tags
+    video_data = video_in.model_dump(exclude={"tags"})
+    
+    # Create the video object
+    video = Video.model_validate(video_data)
     video.user_id = current_user.id  # Set the current user as the owner of the video
     session.add(video)
     session.commit()
@@ -185,8 +192,8 @@ def create_video(
 
     # Handle tags if provided
     tag_names = []
-    if video_in.tags:
-        for tag_name in video_in.tags:
+    if tags_list:
+        for tag_name in tags_list:
             tag = session.exec(select(Tag).where(Tag.name == tag_name)).one_or_none()
             if not tag:
                 tag = Tag(name=tag_name)
