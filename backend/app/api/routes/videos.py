@@ -183,7 +183,23 @@ def create_video(
     session.commit()
     session.refresh(video)
 
-    public_video = VideoPublic(**video.model_dump(), tag_names=[])
+    # Handle tags if provided
+    tag_names = []
+    if video_in.tags:
+        for tag_name in video_in.tags:
+            tag = session.exec(select(Tag).where(Tag.name == tag_name)).one_or_none()
+            if not tag:
+                tag = Tag(name=tag_name)
+                session.add(tag)
+                session.commit()
+                session.refresh(tag)
+            
+            association = VideoTagAssociation(video_id=video.id, tag_id=tag.id)
+            session.add(association)
+            tag_names.append(tag_name)
+        session.commit()
+
+    public_video = VideoPublic(**video.model_dump(), tag_names=tag_names)
     
     # Associate video with a project if project_id is provided
     if video_in.project_id:

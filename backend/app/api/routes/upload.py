@@ -354,7 +354,7 @@ async def upload_video(
             video_upload_dt=datetime.now(),
             project_id=upload_in.project_id,
             video_type=upload_in.sports_type,
-            description=','.join(video_tags) if video_tags else None  # Fixed: join method call
+            tags=video_tags
         )
     
         

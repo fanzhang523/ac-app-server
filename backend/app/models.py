@@ -311,6 +311,7 @@ class VideoBase(ItemBase):
 
 class VideoCreate(VideoBase):
     project_id: str | None = Field(default=None)
+    tags: List[str] | None = Field(default=None)
 
 class VideoUpdate(VideoBase):
     tags: List[str] | None = Field(default=None)
