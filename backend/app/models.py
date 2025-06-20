@@ -246,6 +246,7 @@ class ProjectPublic(ProjectBase):
 # Video Models
 # =============================================================================
 class ProcessingStatus(str, Enum):
+    SKIPPED = "skipped"
     PENDING = "pending"
     ONGOING = "ongoing"
     FINISHED = "finished"

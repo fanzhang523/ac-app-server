@@ -158,6 +158,7 @@ async def upload_video(
     video_clips_data: Optional[str] = Form(None),
     video_trim_start: float = Form(-1.0),
     video_trim_end: float = Form(-1.0),
+    skip_processing: bool = Form(False),
     url: Optional[str] = Form(None),
     video_file: Optional[UploadFile] = File(None),
     target_user_email: Optional[str] = Form(None),
@@ -387,33 +388,45 @@ async def upload_video(
         # append video_create.id to video_meta
         video_info["id"] = video_database_id
     
-        # Update video info to database
-        video_update = VideoUpdate(
-            video_start_frame=video_info.get("video_start_frame"),
-            video_max_frame=video_info.get("video_max_frame"),
-            video_fps=video_info.get("video_fps"),
-            video_duration=video_info.get("video_duration"),
-            video_width=video_info.get("video_width"),
-            video_height=video_info.get("video_height"),
-            video_player_meta=video_info.get("video_player_meta"),
-            video_upload_dt=datetime.now(),
-            video_processing_status="Pre-check finished",
-        )
+        # Create common video update fields
+        video_update_fields = {
+            "video_start_frame": video_info.get("video_start_frame"),
+            "video_max_frame": video_info.get("video_max_frame"),
+            "video_fps": video_info.get("video_fps"),
+            "video_duration": video_info.get("video_duration"),
+            "video_width": video_info.get("video_width"),
+            "video_height": video_info.get("video_height"),
+            "video_player_meta": video_info.get("video_player_meta"),
+            "video_upload_dt": datetime.now(),
+            "video_processing_status": "Pre-check started"
+        }
+        
+        # Add video_data_to_load only if skip_processing is True
+        if skip_processing:
+            video_info["video_data_to_load"] = [
+                {"type": "video", "required": True, "status": ProcessingStatus.PENDING.value},
+                {"type": "data", "required": False, "status": ProcessingStatus.SKIPPED.value},
+                {"type": "mask", "required": False, "status": ProcessingStatus.SKIPPED.value}
+            ]
+            video_update_fields["video_data_to_load"] = video_info.get("video_data_to_load")
+        
+        video_update = VideoUpdate(**video_update_fields)
+            
         _ = update_video(session=session, current_user=current_user, id=video_database_id, video_in=video_update)
         logger.info(f"[Added video {video_id} info to database].")
 
-
+        if not skip_processing:
         # Add the background task
-        background_tasks.add_task(
-            process_video_async,
-            video_database_id,
-            video_id,
-            new_video_name_ext,
-            upload_in.tier,
-            upload_in.sports_type
-        )
-        logger.info(f"[Submitted video processing task].")
-        logger.info(f"[Finished upload request] - {video_id}.")
+            background_tasks.add_task(
+                process_video_async,
+                video_database_id,
+                video_id,
+                new_video_name_ext,
+                upload_in.tier,
+                upload_in.sports_type
+            )
+            logger.info(f"[Submitted video processing task].")
+            logger.info(f"[Finished upload request] - {video_id}.")
         
         video_infos.append(video_info)
         time.sleep(1)
