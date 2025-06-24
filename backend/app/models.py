@@ -225,6 +225,10 @@ class ProjectUpdate(SQLModel):
 class ProjectVideoAssociation(SQLModel, table=True):
     project_id: str = Field(foreign_key="project.id", primary_key=True)
     video_id: int = Field(foreign_key="video.id", primary_key=True)
+    
+class ProjectAudioAssociation(SQLModel, table=True):
+    project_id: str = Field(foreign_key="project.id", primary_key=True)
+    audio_id: str = Field(foreign_key="audio.id", primary_key=True)
 
 class Project(ProjectBase, table=True):
     id: str = Field(
@@ -332,7 +336,42 @@ class VideoPublic(VideoBase):
 class VideosPublic(SQLModel):
     data: list[VideoPublic]
     count: int
+    
+# =============================================================================
+# Audio Models
+# =============================================================================   
 
+class AudioBase(SQLModel):
+    title: str = Field(max_length=255, description="Title of the audio")
+    audio_type: str = Field(max_length=255, description="Type of the audio")
+    audio_duration: float = Field(description="Duration of the audio")
+    audio_upload_dt: datetime | None = Field(default=None)
+    is_public: bool = Field(default=False)
+
+class AudioCreate(AudioBase):
+    pass
+
+class AudioUpdate(AudioBase):
+    pass
+
+class Audio(AudioBase, table=True):
+    id: str = Field(
+        default_factory=lambda: f"A{uuid4().hex[:8]}", 
+        primary_key=True
+    )
+    user_id: int | None = Field(default=None, foreign_key="user.id", nullable=False)
+    user: User | None = Relationship(back_populates="audio")
+    projects: List[Project] = Relationship(back_populates="audio", link_model=ProjectAudioAssociation)  
+
+
+class AudioPublic(AudioBase):
+    id: str
+
+class AudiosPublic(SQLModel):
+    data: list[AudioPublic]
+    count: int
+
+    
 # =============================================================================
 # Feedback and Support Models
 # =============================================================================
