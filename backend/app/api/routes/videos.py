@@ -242,7 +242,8 @@ def update_video(
     if not video:
         raise HTTPException(status_code=404, detail="Video not found")
     
-    if not user_has_video_access(session, video, current_user):
+    # only owner can update it
+    if video.user_id != current_user.id:
         raise HTTPException(
             status_code=403,
             detail="Not enough permissions"
@@ -315,7 +316,8 @@ def delete_video(session: SessionDep, current_user: CurrentUser, id: int) -> Any
     if not video:
         raise HTTPException(status_code=404, detail="Video not found")
     
-    if not user_has_video_access(session, video, current_user):
+    # only owner can delete it
+    if video.user_id != current_user.id:
         raise HTTPException(
             status_code=403,
             detail="Not enough permissions"
