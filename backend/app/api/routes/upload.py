@@ -472,7 +472,8 @@ async def upload_audio(
     audio_in = AudioCreate(
         audio_duration=audio_duration,
         audio_type=audio_content_type,
-        audio_title=audio_file_name
+        audio_title=audio_file_name,
+        audio_upload_dt=datetime.now()
     )
     audio_create = create_audio(
         session=session,
