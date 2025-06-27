@@ -18,6 +18,29 @@ def get_blob_service_client_account_key():
     return blob_service_client
 
 
+def get_audio_content_type(file_extension):
+    content_type_map = {
+        'mp3': 'audio/mpeg',
+        'wav': 'audio/wav',
+        'ogg': 'audio/ogg',
+        'aac': 'audio/aac',
+        'flac': 'audio/flac',
+        'm4a': 'audio/mp4'
+    }
+    return content_type_map.get(file_extension.lower(), 'audio/mpeg')
+
+
+def upload_audio_to_blob_storage(audio_file, 
+                                folder_name, 
+                                audio_name, 
+                                content_type=None,
+                                container_name="audio-data"):
+    blob_service_client = get_blob_service_client_account_key()
+    audio_blob_path = f"{folder_name}/{audio_name}"
+    audio_blob_client = blob_service_client.get_blob_client(container=container_name, blob=audio_blob_path)
+    audio_blob_client.upload_blob(audio_file, overwrite=True, content_settings=ContentSettings(content_type=content_type))
+
+
 def upload_file_to_blob_storage(video_file, 
                                 folder_name, 
                                 video_name_ext=None, 

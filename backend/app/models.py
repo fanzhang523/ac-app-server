@@ -342,7 +342,7 @@ class VideosPublic(SQLModel):
 # =============================================================================   
 
 class AudioBase(SQLModel):
-    title: str = Field(max_length=255, description="Title of the audio")
+    audio_title: str = Field(max_length=255, description="Title of the audio")
     audio_type: str = Field(max_length=255, description="Type of the audio")
     audio_duration: float = Field(description="Duration of the audio")
     audio_upload_dt: datetime | None = Field(default=None)
@@ -356,7 +356,7 @@ class AudioUpdate(AudioBase):
 
 class Audio(AudioBase, table=True):
     id: str = Field(
-        default_factory=lambda: f"A{uuid4().hex[:8]}", 
+        default_factory=lambda: f"aud_{uuid4().hex[:8]}", 
         primary_key=True
     )
     user_id: int | None = Field(default=None, foreign_key="user.id", nullable=False)
