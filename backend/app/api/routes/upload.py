@@ -15,10 +15,11 @@ from pydantic import BaseModel
 
 from app.api.deps import CurrentUser, SessionDep
 from app.api.routes.videos import create_video, update_video
+from app.api.routes.audios import create_audio
 from app.api.routes.users import register_user
-from app.tools.azure import upload_file_to_blob_storage
+from app.tools.azure import upload_file_to_blob_storage, upload_audio_to_blob_storage, get_audio_content_type
 from app.tools.queue_service import queue_service
-from app.models import Video, VideoCreate, UploadPublic, UploadBase, VideoUpdate, UserRegister, ProcessingStatus, ProgressPublic
+from app.models import Video, VideoCreate, UploadPublic, UploadBase, VideoUpdate, UserRegister, ProcessingStatus, ProgressPublic, AudioCreate
 from app.utils import download_video_from_url, generate_temp_password_email, send_email
 from app.core.config import settings
 from app.core.db import engine
@@ -42,8 +43,7 @@ class VideoClipsData(BaseModel):
     clips: List[VideoClip]
     count: int
     has_trimming: bool
-    
-    
+
 def create_new_user_from_email(target_user_email: str, session: SessionDep) -> CurrentUser:
     target_user = crud.get_user_by_email(
         session=session, 
@@ -434,7 +434,54 @@ async def upload_video(
     # Always return array format as per UploadPublic model definition
     return UploadPublic(data=video_infos, status="success")
     
+@router.post("/audios/upload", response_model=UploadPublic)
+async def upload_audio(
+    *,
+    session: SessionDep,
+    current_user: CurrentUser,
+    audio_file: UploadFile = File(None),
+    audio_duration: float = Form(...),
+    audio_name: str = Form(...),
+) -> Any:
     
+    audio_id = f"aud_{uuid.uuid4().hex[:8]}"
+
+    # Read audio file content
+    audio_file_content = audio_file.file.read()
+    audio_file_name, audio_file_ext = audio_name.split('.')
+    blob_folder_name = audio_id
+
+    audio_content_type = get_audio_content_type(audio_file_ext)
+    
+    try:
+        upload_audio_to_blob_storage(
+            audio_file=audio_file_content, 
+            folder_name=blob_folder_name, 
+            audio_name=audio_file_name, 
+            content_type=audio_content_type
+        )
+        logger.info(f"[Uploaded audio {audio_file_name} to blob storage {blob_folder_name}].")
+    except Exception as e:
+        logger.error(f"[Error: Failed to upload audio to blob storage: {str(e)}].")
+        raise HTTPException(
+            status_code=500,
+            detail={"status": "error", "data": {"message": f"Failed to upload audio: {str(e)}"}}
+        )
+
+    # Create audio record
+    audio_in = AudioCreate(
+        audio_duration=audio_duration,
+        audio_type=audio_content_type,
+        audio_title=audio_file_name
+    )
+    audio_create = create_audio(
+        session=session,
+        current_user=current_user,
+        audio_in=audio_in
+    )
+
+    return UploadPublic(data=[audio_create], status="success")
+
     
 @router.get("/videos/{id}/progress")
 async def get_progress(
@@ -619,3 +666,5 @@ async def handle_mask_progress(video: Video) -> ProgressPublic:
             data={"message": "Error during mask processing"},
             status=status
         )
+
+
