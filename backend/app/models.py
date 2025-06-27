@@ -118,6 +118,7 @@ class User(UserBase, table=True):
     )
     items: list["Item"] = Relationship(back_populates="user")
     videos: list["Video"] = Relationship(back_populates="user")
+    audio: list["Audio"] = Relationship(back_populates="user")
     survey: "Survey" = Relationship(back_populates="user", sa_relationship_kwargs={"uselist": False})
     projects: list["Project"] = Relationship(back_populates="user")
     feedback: list["Feedback"] = Relationship(back_populates="user")
@@ -238,6 +239,7 @@ class Project(ProjectBase, table=True):
     user_id: int | None = Field(default=None, foreign_key="user.id", nullable=False)
     user: User | None = Relationship(back_populates="projects")
     videos: List["Video"] = Relationship(back_populates="projects", link_model=ProjectVideoAssociation)
+    audio: List["Audio"] = Relationship(back_populates="projects", link_model=ProjectAudioAssociation)
     export: List["Export"] = Relationship(back_populates="project")
     comments: List["Comment"] = Relationship(back_populates="project")
 
