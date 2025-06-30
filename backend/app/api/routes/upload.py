@@ -441,38 +441,21 @@ async def upload_audio(
     current_user: CurrentUser,
     audio_file: UploadFile = File(None),
     audio_duration: float = Form(...),
-    audio_name: str = Form(...),
 ) -> Any:
     
-    audio_id = f"aud_{uuid.uuid4().hex[:8]}"
 
     # Read audio file content
     audio_file_content = audio_file.file.read()
-    audio_file_name, audio_file_ext = audio_name.split('.')
-    blob_folder_name = audio_id
+    audio_name = audio_file.filename
+    audio_file_ext = audio_name.split('.')[-1]
 
     audio_content_type = get_audio_content_type(audio_file_ext)
-    
-    try:
-        upload_audio_to_blob_storage(
-            audio_file=audio_file_content, 
-            folder_name=blob_folder_name, 
-            audio_name=audio_file_name, 
-            content_type=audio_content_type
-        )
-        logger.info(f"[Uploaded audio {audio_file_name} to blob storage {blob_folder_name}].")
-    except Exception as e:
-        logger.error(f"[Error: Failed to upload audio to blob storage: {str(e)}].")
-        raise HTTPException(
-            status_code=500,
-            detail={"status": "error", "data": {"message": f"Failed to upload audio: {str(e)}"}}
-        )
 
-    # Create audio record
+        # Create audio record
     audio_in = AudioCreate(
         audio_duration=audio_duration,
         audio_type=audio_content_type,
-        audio_title=audio_file_name,
+        audio_title=audio_name,
         audio_upload_dt=datetime.now()
     )
     audio_create = create_audio(
@@ -481,7 +464,30 @@ async def upload_audio(
         audio_in=audio_in
     )
 
-    return UploadPublic(data=[audio_create], status="success")
+    audio_id = audio_create.id
+    
+    try:
+        upload_audio_to_blob_storage(
+            audio_file=audio_file_content, 
+            folder_name=audio_id, 
+            audio_name=audio_name, 
+            content_type=audio_content_type
+        )
+        logger.info(f"[Uploaded audio {audio_name} to blob storage {audio_id}].")
+    except Exception as e:
+        logger.error(f"[Error: Failed to upload audio to blob storage: {str(e)}].")
+        raise HTTPException(
+            status_code=500,
+            detail={"status": "error", "data": {"message": f"Failed to upload audio: {str(e)}"}}
+        )
+
+
+
+    # Convert audio to dict format for response
+    audio_dict = audio_create.model_dump()
+    audio_dict["audio_upload_dt"] = audio_create.audio_upload_dt.isoformat() if audio_create.audio_upload_dt else None
+
+    return UploadPublic(data=[audio_dict], status="success")
 
     
 @router.get("/videos/{id}/progress")

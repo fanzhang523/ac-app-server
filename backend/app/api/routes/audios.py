@@ -45,7 +45,7 @@ def user_has_audio_access(session: SessionDep, audio: Audio, user: User, project
         
 
 
-@router.get("/", response_model=List[AudioPublic])
+@router.get("/", response_model=AudiosPublic)
 def get_audios(
     session: SessionDep,
     current_user: CurrentUser,

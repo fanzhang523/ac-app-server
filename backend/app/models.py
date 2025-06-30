@@ -361,7 +361,7 @@ class Audio(AudioBase, table=True):
         default_factory=lambda: f"aud_{uuid4().hex[:8]}", 
         primary_key=True
     )
-    user_id: int | None = Field(default=None, foreign_key="user.id", nullable=False)
+    user_id: int | None = Field(default=None, foreign_key="user.id", nullable=True)
     user: User | None = Relationship(back_populates="audio")
     projects: List[Project] = Relationship(back_populates="audio", link_model=ProjectAudioAssociation)  
 
