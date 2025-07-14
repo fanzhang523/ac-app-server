@@ -16,7 +16,9 @@ title_field = Field(min_length=1, max_length=255)
 # =============================================================================
 # Enums
 # =============================================================================
+
 class ProcessingStatus(str, Enum):
+    SKIPPED = "skipped"
     PENDING = "pending"
     ONGOING = "ongoing"
     FINISHED = "finished"
@@ -26,6 +28,13 @@ class ProjectMode(str, Enum):
     PRIVATE = "private"
     SHARE = "share"
     PUBLIC = "public"
+
+class ProjectRatio(str, Enum):
+    RATIO_16_9 = "16_9"
+    RATIO_9_16 = "9_16"
+    RATIO_1_1 = "1_1"
+    RATIO_4_3 = "4_3"
+    RATIO_3_4 = "3_4"
 
 # =============================================================================
 # Authentication Models
@@ -205,6 +214,7 @@ class TeamMemberPublic(SQLModel):
 # =============================================================================
 class ProjectBase(SQLModel):
     name: str = Field(max_length=255, description="Name of the project")
+    ratio: ProjectRatio | None = Field(default=ProjectRatio.RATIO_16_9, description="Ratio of the project")
     resolution: str | None = Field(default=None, description="Resolution of the project")
     fps: float | None = Field(default=None, description="Frames per second of the project")
     last_opened: datetime | None = Field(default=None)
@@ -216,6 +226,7 @@ class ProjectCreate(ProjectBase):
 
 class ProjectUpdate(SQLModel):
     name: str | None = Field(default=None, max_length=255)
+    ratio: ProjectRatio | None = Field(default=None, description="Ratio of the project")
     resolution: str | None = Field(default=None)
     fps: float | None = Field(default=None)
     last_opened: datetime | None = Field(default=None)
@@ -251,12 +262,6 @@ class ProjectPublic(ProjectBase):
 # =============================================================================
 # Video Models
 # =============================================================================
-class ProcessingStatus(str, Enum):
-    SKIPPED = "skipped"
-    PENDING = "pending"
-    ONGOING = "ongoing"
-    FINISHED = "finished"
-    ERROR = "error"
 
 class VideoProcessingProgress(SQLModel):
     overall: int = 0
