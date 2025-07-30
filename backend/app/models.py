@@ -134,6 +134,7 @@ class User(UserBase, table=True):
     session: list["Session"] = Relationship(back_populates="user")
     support: list["Support"] = Relationship(back_populates="user")
     export: list["Export"] = Relationship(back_populates="user")
+    published_exports: List["PublishedExport"] = Relationship(back_populates="user")
 
 
 class TeamBase(SQLModel):
@@ -253,6 +254,7 @@ class Project(ProjectBase, table=True):
     audio: List["Audio"] = Relationship(back_populates="projects", link_model=ProjectAudioAssociation)
     export: List["Export"] = Relationship(back_populates="project")
     comments: List["Comment"] = Relationship(back_populates="project")
+    published_exports: List["PublishedExport"] = Relationship(back_populates="project")
 
 class ProjectPublic(ProjectBase):
     id: str
@@ -558,4 +560,33 @@ class CommentPublic(CommentBase):
 
 class CommentsPublic(SQLModel):
     data: list[CommentPublic]
+    count: int
+
+# =============================================================================
+# Published Export Models
+# =============================================================================
+class PublishedExportBase(SQLModel):
+    video_filename: str = Field(max_length=255, description="Original video filename")
+    created_at: datetime = Field(default_factory=datetime.now)
+
+class PublishedExportCreate(PublishedExportBase):
+    project_id: str = Field(description="Project ID to share")
+
+class PublishedExportUpdate(SQLModel):
+    video_filename: str | None = Field(default=None, max_length=255)
+
+class PublishedExport(PublishedExportBase, table=True):
+    id: int | None = Field(default=None, primary_key=True)
+    project_id: str = Field(foreign_key="project.id", nullable=False)
+    user_id: int | None = Field(default=None, foreign_key="user.id", nullable=True)
+    user: User | None = Relationship(back_populates="published_exports")
+    project: Project | None = Relationship(back_populates="published_exports")
+
+class PublishedExportPublic(PublishedExportBase):
+    id: int
+    project_id: str
+    user_id: int | None
+
+class PublishedExportsPublic(SQLModel):
+    data: list[PublishedExportPublic]
     count: int
