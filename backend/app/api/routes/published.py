@@ -76,30 +76,13 @@ def read_published_exports(
     limit: int = 100
 ) -> Any:
     """
-    Retrieve published exports for the current user.
+    Retrieve all published exports.
     """
-    if current_user.is_superuser:
-        count_statement = select(func.count()).select_from(PublishedExport)
-        count = session.exec(count_statement).one()
-        
-        statement = select(PublishedExport).order_by(PublishedExport.created_at.desc()).offset(skip).limit(limit)
-        published_exports = session.exec(statement).all()
-    else:
-        count_statement = (
-            select(func.count())
-            .select_from(PublishedExport)
-            .where(PublishedExport.user_id == current_user.id)
-        )
-        count = session.exec(count_statement).one()
-        
-        statement = (
-            select(PublishedExport)
-            .where(PublishedExport.user_id == current_user.id)
-            .order_by(PublishedExport.created_at.desc())
-            .offset(skip)
-            .limit(limit)
-        )
-        published_exports = session.exec(statement).all()
+    count_statement = select(func.count()).select_from(PublishedExport)
+    count = session.exec(count_statement).one()
+    
+    statement = select(PublishedExport).order_by(PublishedExport.created_at.desc()).offset(skip).limit(limit)
+    published_exports = session.exec(statement).all()
 
     public_exports = [PublishedExportPublic(**export.model_dump()) for export in published_exports]
     return PublishedExportsPublic(data=public_exports, count=count)
