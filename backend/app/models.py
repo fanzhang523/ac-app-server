@@ -567,7 +567,7 @@ class CommentsPublic(SQLModel):
 # =============================================================================
 class PublishedExportBase(SQLModel):
     video_filename: str = Field(max_length=255, description="Original video filename")
-    created_at: datetime = Field(default_factory=datetime.now, nullable=True)
+    created_at: datetime | None = Field(default_factory=datetime.now, nullable=True)
 
 class PublishedExportCreate(PublishedExportBase):
     project_id: str = Field(description="Project ID to share")
@@ -583,7 +583,7 @@ class PublishedExport(PublishedExportBase, table=True):
     project: Project | None = Relationship(back_populates="published_exports")
 
 class PublishedExportPublic(PublishedExportBase):
-    id: int
+    id: str
     project_id: str
     user_id: int | None
 
