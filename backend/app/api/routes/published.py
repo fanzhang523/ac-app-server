@@ -9,6 +9,7 @@ from app.api.deps import CurrentUser, SessionDep
 from app.models import (
     PublishedExport, 
     PublishedExportCreate, 
+    PublishedExportGenerateLink,
     PublishedExportPublic, 
     PublishedExportsPublic, 
     PublishedExportUpdate,
@@ -23,18 +24,19 @@ router = APIRouter()
 
 @router.post('/generate_link', response_model=PublishedExportPublic)
 def generate_link(
+    *,
     session: SessionDep,
     current_user: CurrentUser,
     video_file: UploadFile,
     thumbnail_file: UploadFile,
-    project_id: str
+    published_export_in: PublishedExportGenerateLink
 ):
     """
     Generate a shareable link for a project by uploading video files to Azure Blob Storage
-    and creating a published export entry.
+    and creating a published export entry with optional tags and description.
     """
     # Verify project exists and user has access
-    project = session.get(Project, project_id)
+    project = session.get(Project, published_export_in.project_id)
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
     
@@ -51,8 +53,10 @@ def generate_link(
         
         # Create PublishedExport record
         published_export_data = PublishedExportCreate(
-            project_id=project_id,
-            video_filename=video_file.filename
+            project_id=published_export_in.project_id,
+            video_filename=video_file.filename,
+            tags=published_export_in.tags,
+            description=published_export_in.description
         )
         
         published_export = PublishedExport.model_validate(published_export_data.model_dump())
@@ -209,7 +213,7 @@ def search_published_exports(
     limit: int = 100
 ) -> Any:
     """
-    Search published exports by video filename or project_id.
+    Search published exports by video filename, project_id, tags, or description.
     """
     if current_user.is_superuser:
         query = select(PublishedExport)
@@ -219,7 +223,9 @@ def search_published_exports(
     # Add search filters
     search_filter = or_(
         PublishedExport.video_filename.ilike(f"%{search_term}%"),
-        PublishedExport.project_id.ilike(f"%{search_term}%")
+        PublishedExport.project_id.ilike(f"%{search_term}%"),
+        PublishedExport.tags.ilike(f"%{search_term}%"),
+        PublishedExport.description.ilike(f"%{search_term}%")
     )
     query = query.where(search_filter)
 

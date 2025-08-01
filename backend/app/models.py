@@ -575,6 +575,12 @@ class PublishedExportCreate(PublishedExportBase):
     project_id: str = Field(description="Project ID to share")
     
 
+class PublishedExportGenerateLink(SQLModel):
+    project_id: str = Field(description="Project ID to share")
+    tags: str | None = Field(default=None, max_length=255, description="Tags for the published export")
+    description: str | None = Field(default=None, max_length=1000, description="Description of the published export")
+
+
 class PublishedExportUpdate(SQLModel):
     video_filename: str | None = Field(default=None, max_length=255)
     tags: str | None = Field(default=None, max_length=255, description="Tags for the published export")
