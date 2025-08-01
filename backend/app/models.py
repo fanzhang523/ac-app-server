@@ -568,12 +568,17 @@ class CommentsPublic(SQLModel):
 class PublishedExportBase(SQLModel):
     video_filename: str = Field(max_length=255, description="Original video filename")
     created_at: datetime | None = Field(default_factory=datetime.now, nullable=True)
+    tags: str | None = Field(default=None, max_length=255, description="Tags for the published export")
+    description: str | None = Field(default=None, max_length=1000, description="Description of the published export")
 
 class PublishedExportCreate(PublishedExportBase):
     project_id: str = Field(description="Project ID to share")
+    
 
 class PublishedExportUpdate(SQLModel):
     video_filename: str | None = Field(default=None, max_length=255)
+    tags: str | None = Field(default=None, max_length=255, description="Tags for the published export")
+    description: str | None = Field(default=None, max_length=1000, description="Description of the published export")
 
 class PublishedExport(PublishedExportBase, table=True):
     id: str | None = Field(default=None, primary_key=True)
