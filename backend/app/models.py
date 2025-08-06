@@ -572,6 +572,7 @@ class PublishedExportBase(SQLModel):
     description: str | None = Field(default=None, max_length=1000, description="Description of the published export")
 
 class PublishedExportCreate(PublishedExportBase):
+    id: str = Field(default_factory=lambda: f"{datetime.now().strftime('%m%d%y')}-{uuid4()}", primary_key=True)
     project_id: str = Field(description="Project ID to share")
     
 

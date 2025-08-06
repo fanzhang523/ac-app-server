@@ -53,10 +53,12 @@ def generate_link(
         
         # Create PublishedExport record
         published_export_data = PublishedExportCreate(
+            id=request_uid,
             project_id=published_export_in.project_id,
             video_filename=video_file.filename,
             tags=published_export_in.tags,
-            description=published_export_in.description
+            description=published_export_in.description,
+            created_at=datetime.now()
         )
         
         published_export = PublishedExport.model_validate(published_export_data.model_dump())
@@ -95,8 +97,8 @@ def read_published_exports(
 @router.get("/{published_export_id}", response_model=PublishedExportPublic)
 def read_published_export(
     session: SessionDep, 
-    current_user: CurrentUser, 
-    published_export_id: int
+    current_user: CurrentUser,  
+    published_export_id: str
 ) -> Any:
     """
     Get a specific published export by ID.
@@ -147,7 +149,7 @@ def read_published_exports_by_project_id(
 def update_published_export(
     session: SessionDep,
     current_user: CurrentUser,
-    published_export_id: int,
+    published_export_id: str,
     export_update: PublishedExportUpdate
 ) -> Any:
     """
@@ -181,7 +183,7 @@ def update_published_export(
 def delete_published_export(
     session: SessionDep, 
     current_user: CurrentUser, 
-    published_export_id: int
+    published_export_id: str
 ) -> Any:
     """
     Delete a published export entry.
