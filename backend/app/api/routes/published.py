@@ -2,14 +2,13 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, UploadFile, Body
+from fastapi import APIRouter, HTTPException, UploadFile, Body, Form
 from sqlmodel import func, select, or_
 
 from app.api.deps import CurrentUser, SessionDep
 from app.models import (
     PublishedExport, 
     PublishedExportCreate, 
-    PublishedExportGenerateLink,
     PublishedExportPublic, 
     PublishedExportsPublic, 
     PublishedExportUpdate,
@@ -29,14 +28,16 @@ def generate_link(
     current_user: CurrentUser,
     video_file: UploadFile,
     thumbnail_file: UploadFile,
-    published_export_in: PublishedExportGenerateLink
+    project_id: str = Form(...),
+    tags: str = Form(None),
+    description: str = Form(None)
 ):
     """
     Generate a shareable link for a project by uploading video files to Azure Blob Storage
     and creating a published export entry with optional tags and description.
     """
     # Verify project exists and user has access
-    project = session.get(Project, published_export_in.project_id)
+    project = session.get(Project, project_id)
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
     
@@ -54,10 +55,10 @@ def generate_link(
         # Create PublishedExport record
         published_export_data = PublishedExportCreate(
             id=request_uid,
-            project_id=published_export_in.project_id,
+            project_id=project_id,
             video_filename=video_file.filename,
-            tags=published_export_in.tags,
-            description=published_export_in.description,
+            tags=tags,
+            description=description,
             created_at=datetime.now()
         )
         
