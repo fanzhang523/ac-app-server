@@ -4,6 +4,7 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, UploadFile, Body, Form
 from sqlmodel import func, select, or_
+from sqlalchemy import desc, nullslast
 
 from app.api.deps import CurrentUser, SessionDep
 from app.models import (
@@ -88,7 +89,10 @@ def read_published_exports(
     count_statement = select(func.count()).select_from(PublishedExport)
     count = session.exec(count_statement).one()
     
-    statement = select(PublishedExport).order_by(PublishedExport.created_at.desc()).offset(skip).limit(limit)
+    statement = select(PublishedExport).order_by(
+        nullslast(desc(PublishedExport.created_at)),
+        PublishedExport.id
+    ).offset(skip).limit(limit)
     published_exports = session.exec(statement).all()
 
     public_exports = [PublishedExportPublic(**export.model_dump()) for export in published_exports]
@@ -128,8 +132,6 @@ def read_published_exports_by_project_id(
     """
     Get all published export entries for a specific project ID.
     """
-    statement = select(PublishedExport).where(PublishedExport.project_id == project_id)
-    
     # Check if user has access to this project
     project = session.get(Project, project_id)
     if not project:
@@ -141,6 +143,10 @@ def read_published_exports_by_project_id(
             detail="Not enough permissions"
         )
     
+    statement = select(PublishedExport).where(PublishedExport.project_id == project_id).order_by(
+        nullslast(desc(PublishedExport.created_at)),
+        PublishedExport.id
+    )
     published_exports = session.exec(statement).all()
     public_exports = [PublishedExportPublic(**export.model_dump()) for export in published_exports]
     return PublishedExportsPublic(data=public_exports, count=len(public_exports))
@@ -232,8 +238,11 @@ def search_published_exports(
     )
     query = query.where(search_filter)
 
-    # Order by creation date desc
-    query = query.order_by(PublishedExport.created_at.desc())
+    # Order by creation date desc (nulls last), then by id
+    query = query.order_by(
+        nullslast(desc(PublishedExport.created_at)),
+        PublishedExport.id
+    )
 
     # Count total results
     count_query = select(func.count()).select_from(query.subquery())
