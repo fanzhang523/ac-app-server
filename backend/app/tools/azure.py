@@ -7,14 +7,19 @@ from jinja2 import Template
 from pathlib import Path
 from loguru import logger
 from app.core.config import settings
+
 def get_blob_service_client_account_key():
-    account_url = os.getenv("AZURE_ACCOUNT_URL")
+    # For uploads, always use the direct storage account URL, not Front Door
+    storage_account_name = os.getenv("AZURE_STORAGE_ACCOUNT_NAME", "athleostorage")
+    direct_account_url = f"https://{storage_account_name}.blob.core.windows.net"
+    
     shared_access_key = os.getenv("AZURE_STORAGE_ACCESS_KEY")
     credential = shared_access_key
     if not shared_access_key:
         raise ValueError("AZURE_STORAGE_ACCESS_KEY environment variable is not set.")
-    # Create the BlobServiceClient object
-    blob_service_client = BlobServiceClient(account_url, credential=credential)
+    
+    # Create the BlobServiceClient object using direct storage URL
+    blob_service_client = BlobServiceClient(direct_account_url, credential=credential)
 
     return blob_service_client
 
