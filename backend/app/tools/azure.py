@@ -1,7 +1,8 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 import json
 import os
-from azure.storage.blob import BlobServiceClient, ContentSettings
+from azure.storage.blob import BlobServiceClient, ContentSettings, generate_blob_sas, BlobSasPermissions
+from typing import Optional
 from jinja2 import Template
 from pathlib import Path
 from loguru import logger
@@ -141,3 +142,66 @@ def download_blob_content(blob_path, container_name=settings.AZURE_STORAGE_CONTA
             
     except Exception as e:
         raise ValueError(f"Failed to fetch blob: {str(e)}")
+
+
+def generate_blob_sas_url(
+    blob_path: str,
+    container_name: str = settings.AZURE_STORAGE_CONTAINER_NAME,
+    expiry_minutes: int = 15,
+    as_attachment: bool = False,
+    filename: Optional[str] = None,
+    content_type: Optional[str] = None,
+) -> str:
+    """
+    Generate a time-limited SAS URL for a blob so clients can access it directly.
+
+    Parameters
+    - blob_path: Path to the blob within the container
+    - container_name: Azure Blob Storage container name
+    - expiry_minutes: Minutes until the SAS expires
+    - as_attachment: If True, set Content-Disposition to attachment with optional filename
+    - filename: Optional filename for Content-Disposition
+    - content_type: Optional content type override on the SAS URL
+
+    Returns
+    - A full URL including SAS token
+    """
+    account_url = os.getenv("AZURE_ACCOUNT_URL")
+    if not account_url:
+        raise ValueError("AZURE_ACCOUNT_URL environment variable is not set.")
+
+    shared_access_key = os.getenv("AZURE_STORAGE_ACCESS_KEY")
+    if not shared_access_key:
+        raise ValueError("AZURE_STORAGE_ACCESS_KEY environment variable is not set.")
+
+    # Get account name from the storage account name (not from URL parsing)
+    # For Front Door or custom domains, we need the actual storage account name
+    storage_account_name = os.getenv("AZURE_STORAGE_ACCOUNT_NAME")
+    if not storage_account_name:
+        # Fallback: try to extract from blob service client if URL is standard format
+        try:
+            blob_service_client = get_blob_service_client_account_key()
+            storage_account_name = blob_service_client.account_name
+        except:
+            raise ValueError("AZURE_STORAGE_ACCOUNT_NAME environment variable is required when using Front Door or custom domains.")
+
+    content_disposition = None
+    if as_attachment:
+        safe_filename = filename or os.path.basename(blob_path)
+        content_disposition = f'attachment; filename="{safe_filename}"'
+
+    sas_token = generate_blob_sas(
+        account_name=storage_account_name,
+        container_name=container_name,
+        blob_name=blob_path,
+        account_key=shared_access_key,
+        permission=BlobSasPermissions(read=True),
+        expiry=datetime.utcnow() + timedelta(minutes=expiry_minutes),
+        content_type=content_type,
+        content_disposition=content_disposition,
+    )
+
+    # Ensure we don't end up with a double slash
+    account_url = account_url.rstrip('/')
+    blob_path_clean = blob_path.lstrip('/')
+    return f"{account_url}/{container_name}/{blob_path_clean}?{sas_token}"

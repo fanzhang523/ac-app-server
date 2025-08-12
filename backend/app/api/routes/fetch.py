@@ -1,7 +1,7 @@
 import json
 from fastapi import APIRouter, HTTPException, Response
-from app.tools.azure import download_blob_content
-from fastapi.responses import JSONResponse
+from app.tools.azure import generate_blob_sas_url
+from fastapi.responses import RedirectResponse
 from app.api.deps import CurrentUser, SessionDep
 from app.models import Video, Audio
 from sqlmodel import select
@@ -36,14 +36,17 @@ def fetch_file(
         raise HTTPException(status_code=400, detail=error_message)
 
     try:
-        content, content_type = download_blob_content(file_paths[type], VIDEO_BLOB_CONTAINER)
-        
-        if content_type == 'application/json':
-            return JSONResponse(content=content)
-        return Response(content=content, media_type=content_type)
-            
+        blob_path = file_paths[type]
+        # JSON should be downloadable too; FE can fetch and parse
+        sas_url = generate_blob_sas_url(
+            blob_path,
+            container_name=VIDEO_BLOB_CONTAINER,
+            expiry_minutes=15,
+            as_attachment=False,
+        )
+        return RedirectResponse(url=sas_url, status_code=302)
     except Exception as e:
-        logger.error(f"[Error: Failed to fetch blob]: {str(e)}")
+        logger.error(f"[Error: Failed to generate SAS URL]: {str(e)}")
         error_message = { "status": "error", "data": {"message": str(e)}}
         raise HTTPException(status_code=500, detail=error_message)
 
@@ -57,7 +60,17 @@ def fetch_audio_file(
     audio = session.exec(select(Audio).where(Audio.id == id)).one()
     audio_name = audio.audio_title
     file_paths = f"{id}/{audio_name}"
-    content, content_type = download_blob_content(file_paths, AUDIO_BLOB_CONTAINER)
-    return Response(content=content, media_type=content_type)
+    try:
+        sas_url = generate_blob_sas_url(
+            file_paths,
+            container_name=AUDIO_BLOB_CONTAINER,
+            expiry_minutes=15,
+            as_attachment=False,
+        )
+        return RedirectResponse(url=sas_url, status_code=302)
+    except Exception as e:
+        logger.error(f"[Error: Failed to generate SAS URL for audio]: {str(e)}")
+        error_message = { "status": "error", "data": {"message": str(e)}}
+        raise HTTPException(status_code=500, detail=error_message)
 
 
