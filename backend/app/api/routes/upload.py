@@ -387,6 +387,18 @@ async def upload_video(
         video_database_id = video_create.id
         # append video_create.id to video_meta
         video_info["id"] = video_database_id
+        
+        # Check for abnormal FPS after pre-check
+        video_fps = video_info.get("video_fps")
+        if video_fps and video_fps > 200:
+            logger.error(f"[Error: Abnormal video frame rate detected - {video_fps} FPS for video {video_id}].")
+            error_message = {
+                "status": "error",
+                "data": {
+                    "message": f"Abnormal video frame rate detected: {video_fps}. Frame rate values above 200 are not supported."
+                }
+            }
+            raise HTTPException(status_code=400, detail=error_message)
     
         # Create common video update fields
         video_update_fields = {
