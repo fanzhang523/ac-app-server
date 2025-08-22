@@ -1,28 +1,51 @@
 from datetime import datetime
 import json
-from typing import Optional, Dict, Any
+from typing import Optional, Dict, Any, List
 from loguru import logger
 from sqlmodel import select
-from app.models import Video, VideoUpdate
+from app.models import Video, VideoUpdate, User
 from app.api.deps import CurrentUser, SessionDep
 from app.core.config import settings
 import redis
 import asyncio
 from sqlmodel import Session
 from app.core.db import engine
-from app.models import User
+from pydantic import BaseModel, field_validator
+from enum import Enum
+import copy
 
-def init_redis():
-    try:
-        redis_client = redis.StrictRedis(
-            host=settings.REDIS_HOST, 
-            port=settings.REDIS_PORT, 
-            db=settings.REDIS_DB,
-            password=settings.REDIS_PASSWORD,
-            ssl=True)
-        return redis_client
-    except Exception as e:
-        raise e
+class TaskStatus(str, Enum):
+    PENDING = "pending"
+    PROCESSING = "processing"
+    ONGOING = "ongoing"
+    HALF_FINISHED = "half-finished"
+    FINISHED = "finished"
+    FAILED = "failed"
+    ERROR = "error"
+
+class TaskType(str, Enum):
+    ENCODE_VIDEO = "encode_video"
+    TRACKING = "tracking"
+    POSE_ESTIMATION = "pose_estimation"
+    SEGMENTATION = "segmentation"
+
+class ProgressMessage(BaseModel):
+    video_id: str
+    task_type: str
+    progress: float
+    status: str
+    updated_video_meta: Optional[Dict[str, Any]] = None
+    error: Optional[str] = None
+    
+    @field_validator('progress')
+    def validate_progress(cls, v):
+        return max(0.0, min(1.0, v))  # Clamp between 0 and 1
+    
+    @field_validator('status')
+    def validate_status(cls, v):
+        if v not in [status.value for status in TaskStatus]:
+            raise ValueError(f"Invalid status: {v}")
+        return v
     
 async def get_superuser(session: Session) -> User:
     """Get the first superuser from database"""
@@ -34,165 +57,319 @@ async def get_superuser(session: Session) -> User:
 
 
 class ProgressHandler:
-    def __init__(self, redis_client):
-        self.redis_client = redis_client
-        self.PROGRESS_QUEUE = settings.VIDEO_PROGRESS_QUEUE
+    def __init__(self):
+        self.redis_client = self._init_redis()
+        self.progress_queue = settings.VIDEO_PROGRESS_QUEUE
         
-        # Group tasks by type for better organization
-        self.TASK_TYPES = {
-            'video': ['encode_video'],
-            'data': {
-                'tracking': ['tracking'],
-                'pose_estimation': ['pose_estimation']
-            },
-            'mask': ['segmentation']
+        # Simplified task type mapping
+        self.task_type_mapping = {
+            TaskType.ENCODE_VIDEO: "video",
+            TaskType.TRACKING: "data.tracking", 
+            TaskType.POSE_ESTIMATION: "data.pose_estimation",
+            TaskType.SEGMENTATION: "mask"
         }
+        
+        # Default progress structure
+        self.default_progress = {
+            "overall": 0,
+            "video": 0,
+            "data": {"tracking": 0, "pose_estimation": 0},
+            "mask": 0
+        }
+    
+    def _init_redis(self) -> redis.StrictRedis:
+        """Initialize Redis connection with proper error handling"""
+        try:
+            return redis.StrictRedis(
+                host=settings.REDIS_HOST,
+                port=settings.REDIS_PORT,
+                db=settings.REDIS_DB,
+                password=settings.REDIS_PASSWORD,
+                ssl=True,
+                socket_timeout=5,
+                socket_connect_timeout=5,
+                retry_on_timeout=True
+            )
+        except Exception as e:
+            logger.error(f"Failed to initialize Redis: {e}")
+            raise
 
-    async def update_database_status(self, session: SessionDep, current_user: CurrentUser, video_id: str, task_type: str, progress: float, status: str, updated_video_meta: Optional[dict] = None):
+    def _update_video_metadata(self, video: Video, metadata: Dict[str, Any]) -> None:
+        """Update video metadata fields"""
+        metadata_fields = [
+            'video_start_frame', 'video_max_frame', 'video_fps',
+            'video_duration', 'video_width', 'video_height'
+        ]
+        
+        for field in metadata_fields:
+            if field in metadata:
+                setattr(video, field, metadata[field])
+        
+        logger.info("Updated video metadata")
+    
+    def _update_progress_for_task(self, current_progress: Dict, task_type: str, progress: float) -> None:
+        """Update progress for specific task type"""
+        progress_percent = max(0, min(100, round(progress * 100)))
+        
+        # Use task type mapping for cleaner logic
+        if task_type == TaskType.ENCODE_VIDEO:
+            current_progress['video'] = max(current_progress['video'], progress_percent)
+        elif task_type == TaskType.TRACKING:
+            current_progress['data']['tracking'] = max(current_progress['data']['tracking'], progress_percent)
+        elif task_type == TaskType.POSE_ESTIMATION:
+            current_progress['data']['pose_estimation'] = max(current_progress['data']['pose_estimation'], progress_percent)
+        elif task_type == TaskType.SEGMENTATION:
+            current_progress['mask'] = max(current_progress['mask'], progress_percent)
+        else:
+            logger.warning(f"Unknown task type: {task_type}")
+    
+    def _calculate_overall_progress(self, progress: Dict) -> int:
+        """Calculate overall progress percentage"""
+        data_progress = (progress['data']['tracking'] + progress['data']['pose_estimation']) / 2
+        overall = (progress['video'] + data_progress + progress['mask']) / 3
+        return round(overall)
+    
+    def _update_data_to_load_status(self, video_data_to_load: List, task_type: str, status: str, progress: Dict) -> List:
+        """Update video_data_to_load status with cleaner logic"""
+        updated_data = []
+        
+        for entry in video_data_to_load:
+            entry_dict = entry.copy()
+            
+            # Skip if already finished
+            if entry_dict['status'] == TaskStatus.FINISHED:
+                updated_data.append(entry_dict)
+                continue
+            
+            # Update status based on entry type and task type
+            if self._should_update_entry_status(entry_dict['type'], task_type):
+                if entry_dict['type'] == 'data':
+                    # Check if both tracking and pose_estimation are complete
+                    if (progress['data']['tracking'] >= 100 and 
+                        progress['data']['pose_estimation'] >= 100):
+                        entry_dict['status'] = TaskStatus.FINISHED
+                    elif (progress['data']['tracking'] >= 100 or 
+                          progress['data']['pose_estimation'] >= 100):
+                        entry_dict['status'] = TaskStatus.HALF_FINISHED
+                    else:
+                        entry_dict['status'] = status
+                else:
+                    entry_dict['status'] = status
+            
+            updated_data.append(entry_dict)
+        
+        return updated_data
+    
+    def _should_update_entry_status(self, entry_type: str, task_type: str) -> bool:
+        """Check if entry status should be updated for given task type"""
+        update_mapping = {
+            'video': [TaskType.ENCODE_VIDEO],
+            'mask': [TaskType.SEGMENTATION],
+            'data': [TaskType.TRACKING, TaskType.POSE_ESTIMATION]
+        }
+        return task_type in update_mapping.get(entry_type, [])
+    
+
+    
+    def _is_processing_complete(self, progress: Dict) -> bool:
+        """Check if all processing components are complete"""
+        return all([
+            progress['video'] >= 100,
+            progress['data']['tracking'] >= 100,
+            progress['data']['pose_estimation'] >= 100,
+            progress['mask'] >= 100
+        ])
+    
+    async def update_database_status(self, session: SessionDep, current_user: CurrentUser, 
+                                   video_id: str, task_type: str, progress: float, 
+                                   status: str, updated_video_meta: Optional[dict] = None,
+                                   error_message: Optional[str] = None):
         """Update database status for a video"""
         try:
+            # Validate inputs
+            if not video_id or not task_type:
+                raise ValueError("video_id and task_type are required")
+            
+            # Get video with row-level locking
             statement = select(Video).where(Video.game_id == video_id).with_for_update()
             video = session.exec(statement).first()
             
             if not video:
                 logger.error(f"Video not found: {video_id}")
                 return
-
-            # Get current progress or initialize
-            current_progress = dict(video.video_processing_progress or {
-                "overall": 0,
-                "video": 0,
-                "data": {"tracking": 0, "pose_estimation": 0},
-                "mask": 0
-            })
             
+            # Initialize or get current progress with deep copy to avoid shared references
+            current_progress = copy.deepcopy(video.video_processing_progress or self.default_progress)
+            
+            # Update video metadata if provided
             if updated_video_meta:
-                logger.info(f"[Updated video meta].")
-                video.video_start_frame = updated_video_meta.get('video_start_frame')
-                video.video_max_frame = updated_video_meta.get('video_max_frame')
-                video.video_fps = updated_video_meta.get('video_fps')
-                video.video_duration = updated_video_meta.get('video_duration')
-                video.video_width = updated_video_meta.get('video_width')
-                video.video_height = updated_video_meta.get('video_height')
-
-            # Update specific task type progress only if the new progress is greater
-            if task_type in self.TASK_TYPES['video']:
-                current_progress['video'] = max(current_progress['video'], round(progress * 100))
-            elif task_type in self.TASK_TYPES['data']['tracking']:
-                current_progress['data']['tracking'] = max(current_progress['data']['tracking'], round(progress * 100))
-            elif task_type in self.TASK_TYPES['data']['pose_estimation']:
-                current_progress['data']['pose_estimation'] = max(current_progress['data']['pose_estimation'], round(progress * 100))
-            elif task_type in self.TASK_TYPES['mask']:
-                current_progress['mask'] = max(current_progress['mask'], round(progress * 100))
-
-            # Calculate overall progress
-            data_progress = (current_progress['data']['tracking'] + 
-                           current_progress['data']['pose_estimation']) / 2
+                self._update_video_metadata(video, updated_video_meta)
             
-            current_progress['overall'] = round(
-                (current_progress['video'] + data_progress + current_progress['mask']) / 3
-            )
-
+            # Update progress for specific task
+            self._update_progress_for_task(current_progress, task_type, progress)
+            
+            # Calculate overall progress
+            current_progress['overall'] = self._calculate_overall_progress(current_progress)
+            
             # Update video_data_to_load status
-            updated_data_to_load = []
-            for entry in video.video_data_to_load:
-                entry_dict = entry.copy()
-                if entry_dict['status'] != 'finished':  # Check if status is not 'finished'
-                    if (entry_dict['type'] == 'video' and task_type in self.TASK_TYPES['video']) or \
-                       (entry_dict['type'] == 'mask' and task_type in self.TASK_TYPES['mask']):
-                        entry_dict['status'] = status
-                    elif entry_dict['type'] == 'data':
-                        if task_type in [*self.TASK_TYPES['data']['tracking'], 
-                                       *self.TASK_TYPES['data']['pose_estimation']]:
-                            if entry_dict['status'] == 'half-finished':
-                                # If already half-finished and receiving another finished status
-                                if status == 'finished':
-                                    entry_dict['status'] = 'finished'
-                            else:
-                                # If receiving first finished status, set to half-finished
-                                if status == 'finished':
-                                    entry_dict['status'] = 'half-finished'
-                                else:
-                                    entry_dict['status'] = status
-                updated_data_to_load.append(entry_dict)
-
-            video.video_data_to_load = updated_data_to_load
+            video.video_data_to_load = self._update_data_to_load_status(
+                video.video_data_to_load, task_type, status, current_progress
+            )
+            
+            # Update video progress
             video.video_processing_progress = current_progress
-
-            if current_progress['overall'] >= 99:
+            
+            # Update processing status
+            if status in TaskStatus.ERROR:
+                if error_message:
+                    video.video_processing_status = f"{error_message}"
+                else:
+                    video.video_processing_status = "Processing failed"
+                logger.info(f"Video {video_id} processing failed for task {task_type}: {error_message or 'No error message provided'}")
+            elif self._is_processing_complete(current_progress):
                 video.video_processing_status = "Processing completed"
                 video.video_upload_comp_dt = datetime.now()
+                logger.info(f"Video {video_id} processing completed")
             elif current_progress['overall'] > 0:
                 video.video_processing_status = "Processing in progress"
-
+            
+            # Commit changes
             session.add(video)
             session.commit()
             session.refresh(video)
-
+            
+            logger.debug(f"Updated video {video_id}: {task_type} -> {progress*100:.1f}% ({status})")
+            
         except Exception as e:
-            logger.error(f"Error updating database status: {str(e)}")
+            logger.error(f"Error updating database status for {video_id}: {str(e)}")
             session.rollback()
             raise
 
-async def process_progress_message(message: dict):
-    """Process a single progress message"""
-    session = Session(engine)
-    try:
-        video_id = message.get('video_id')
-        task_type = message.get('task_type')
-        progress = float(message.get('progress', 0))
-        status = message.get('status', 'pending')
-        updated_video_meta = message.get('updated_video_meta', None)
-        
-        if not all([video_id, task_type]):
-            logger.error("Missing required fields in progress message")
-            return
-        
-        # Get superuser
-        superuser = await get_superuser(session)
-        
-        # Update database with progress
-        await progress_handler.update_database_status(
-            session=session,
-            current_user=superuser,
-            video_id=video_id,
-            task_type=task_type,
-            progress=progress,
-            status=status,
-            updated_video_meta=updated_video_meta
-        )
-        
-    except Exception as e:
-        logger.error(f"Error processing progress message: {str(e)}")
-        session.rollback()
-    finally:
-        session.close()
-
-async def start_progress_consumer():
-    """Start consuming progress updates from Redis Queue"""
-    logger.info(f"Starting progress consumer... for queue {progress_handler.PROGRESS_QUEUE}")
-    
-    while True:
+    async def _validate_and_parse_message(self, message_data: dict) -> ProgressMessage:
+        """Validate and parse progress message"""
         try:
-            # Get all messages currently in the queue
-            while True:
-                message = redis_client.lpop(progress_handler.PROGRESS_QUEUE)
-                
+            return ProgressMessage(**message_data)
+        except Exception as e:
+            logger.error(f"Invalid message format: {e}")
+            raise ValueError(f"Invalid message format: {e}")
+    
+    async def process_progress_message(self, message: dict) -> bool:
+        """Process a single progress message with improved error handling"""
+        session = None
+        try:
+            # Validate message format
+            progress_msg = await self._validate_and_parse_message(message)
+            
+            # Create new session
+            session = Session(engine)
+            
+            # Get superuser
+            superuser = await get_superuser(session)
+            
+            # Update database with progress
+            await self.update_database_status(
+                session=session,
+                current_user=superuser,
+                video_id=progress_msg.video_id,
+                task_type=progress_msg.task_type,
+                progress=progress_msg.progress,
+                status=progress_msg.status,
+                updated_video_meta=progress_msg.updated_video_meta,
+                error_message=progress_msg.error
+            )
+            
+            return True
+            
+        except ValueError as e:
+            logger.error(f"Validation error in progress message: {e}")
+            return False
+        except Exception as e:
+            logger.error(f"Error processing progress message: {e}")
+            if session:
+                session.rollback()
+            return False
+        finally:
+            if session:
+                session.close()
+
+    async def _process_queue_batch(self) -> int:
+        """Process a batch of messages from the queue"""
+        processed_count = 0
+        
+        while True:
+            try:
+                message = self.redis_client.lpop(self.progress_queue)
                 if not message:
                     break
-                    
-                logger.debug(f"Message received: {message}")
+                
+                logger.debug(f"Processing message: {message.decode('utf-8')[:100]}...")
                 message_dict = json.loads(message)
-                await process_progress_message(message_dict)
-            
-            await asyncio.sleep(0.1)
-                        
-        except redis.RedisError as e:
-            logger.error(f"Redis error in progress consumer: {str(e)}")
-            await asyncio.sleep(5)  # Longer wait on Redis errors
-        except Exception as e:
-            logger.error(f"Unexpected error in progress consumer: {str(e)}")
-            await asyncio.sleep(1)
+                
+                success = await self.process_progress_message(message_dict)
+                if success:
+                    processed_count += 1
+                else:
+                    logger.warning(f"Failed to process message: {message_dict.get('video_id', 'unknown')}")
+                    
+            except json.JSONDecodeError as e:
+                logger.error(f"Invalid JSON in message: {e}")
+            except Exception as e:
+                logger.error(f"Error processing individual message: {e}")
+        
+        return processed_count
+    
+    async def start_progress_consumer(self, max_retries: int = 3):
+        """Start consuming progress updates from Redis Queue with improved error handling"""
+        logger.info(f"Starting progress consumer for queue: {self.progress_queue}")
+        retry_count = 0
+        
+        while True:
+            try:
+                # Process batch of messages
+                processed = await self._process_queue_batch()
+                
+                if processed > 0:
+                    logger.debug(f"Processed {processed} messages")
+                    retry_count = 0  # Reset retry count on successful processing
+                
+                # Short sleep between polling cycles
+                await asyncio.sleep(0.1)
+                
+            except redis.RedisError as e:
+                retry_count += 1
+                logger.error(f"Redis error in progress consumer (attempt {retry_count}): {e}")
+                
+                if retry_count >= max_retries:
+                    logger.critical(f"Max retries ({max_retries}) reached. Attempting to reconnect...")
+                    try:
+                        self.redis_client = self._init_redis()
+                        retry_count = 0
+                        logger.info("Redis reconnection successful")
+                    except Exception as reconnect_error:
+                        logger.critical(f"Redis reconnection failed: {reconnect_error}")
+                        await asyncio.sleep(30)  # Long wait before retry
+                else:
+                    await asyncio.sleep(min(5 * retry_count, 30))  # Exponential backoff
+                    
+            except Exception as e:
+                logger.error(f"Unexpected error in progress consumer: {e}")
+                await asyncio.sleep(1)
 
-redis_client = init_redis()
-progress_handler = ProgressHandler(redis_client)
+# Global instance - should be initialized once
+_progress_handler_instance = None
+
+def get_progress_handler() -> ProgressHandler:
+    """Get or create the global progress handler instance"""
+    global _progress_handler_instance
+    if _progress_handler_instance is None:
+        _progress_handler_instance = ProgressHandler()
+    return _progress_handler_instance
+
+# For backward compatibility
+progress_handler = get_progress_handler()
+
+# Main consumer function for external use
+async def start_progress_consumer():
+    """Start the progress consumer (wrapper for backward compatibility)"""
+    handler = get_progress_handler()
+    await handler.start_progress_consumer()

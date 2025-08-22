@@ -76,7 +76,7 @@ def create_user(*, session: SessionDep, user_in: UserCreate) -> Any:
         )
     if settings.emails_enabled and user_in.email:
         email_data = generate_new_account_email(
-            email_to=user_in.email, username=user_in.email, verification_link=f"https://sportsbuddy.online/verify?token={access_token}"
+            email_to=user_in.email, username=user_in.email, verification_link=f"https://creator.athleo.ai/verify?token={access_token}"
         )
         send_email(
             email_to=user_in.email,
@@ -206,7 +206,7 @@ def register_user(session: SessionDep, user_in: UserRegister) -> Any:
     
     if settings.emails_enabled and user_in.email:
         email_data = generate_new_account_email(
-            email_to=user_in.email, username=user_in.email, verification_link=f"https://sportsbuddy.online/verify?token={access_token}"
+            email_to=user_in.email, username=user_in.email, verification_link=f"https://creator.athleo.ai/verify?token={access_token}"
         )
         send_email(
             email_to=user_in.email,
@@ -244,7 +244,7 @@ def send_user_verification(session: SessionDep, user_in: UserVerify) -> Any:
     
     if settings.emails_enabled and user_in.email:
         email_data = generate_new_account_email(
-            email_to=user_in.email, username=user_in.email, verification_link=f"https://sportsbuddy.online/verify?token={verification_token}"
+            email_to=user_in.email, username=user_in.email, verification_link=f"https://creator.athleo.ai/verify?token={verification_token}"
         )
         send_email(
             email_to=user_in.email,
