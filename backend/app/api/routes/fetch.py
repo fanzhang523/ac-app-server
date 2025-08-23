@@ -44,7 +44,11 @@ def fetch_file(
             expiry_minutes=15,
             as_attachment=False,
         )
-        return RedirectResponse(url=sas_url, status_code=302)
+        response = RedirectResponse(url=sas_url, status_code=302)
+        response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Expires"] = "0"
+        return response
     except Exception as e:
         logger.error(f"[Error: Failed to generate SAS URL]: {str(e)}")
         error_message = { "status": "error", "data": {"message": str(e)}}
