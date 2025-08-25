@@ -1,10 +1,11 @@
-from typing import Any
+from typing import Any, Dict
+from datetime import datetime
 
 from fastapi import APIRouter, HTTPException, Body
 from sqlmodel import Session, select
 from sqlalchemy import delete
 from app.api.deps import CurrentUser, SessionDep
-from app.models import Project, ProjectCreate, ProjectPublic, ProjectUpdate, Message, Video, ProjectVideoAssociation
+from app.models import Project, ProjectCreate, ProjectPublic, ProjectUpdate, Message, Video, ProjectVideoAssociation, ProjectMode
 from app.api.routes.videos import user_has_video_access
 router = APIRouter()
 
@@ -16,7 +17,6 @@ def read_projects(session: SessionDep, current_user: CurrentUser, skip: int = 0,
     statment = (
         select(Project)
         .where(Project.user_id == current_user.id)
-        .order_by(Project.id.desc())
         .offset(skip)
         .limit(limit)
     )
@@ -41,12 +41,24 @@ def read_projects(session: SessionDep, current_user: CurrentUser, skip: int = 0,
 def read_project(session: SessionDep, current_user: CurrentUser, id: str) -> Any:
     """
     Get a specific project by ID, including all associated video IDs.
+    Users can access their own projects or shared projects.
     """
     project = session.get(Project, id)
     if not project:
         raise HTTPException(status_code=404, detail="Project not found")
-    if not current_user.is_superuser and project.user_id != current_user.id:
+    
+    # Check permissions: user owns the project, is superuser, or project is shared
+    if not (current_user.is_superuser or 
+            project.user_id == current_user.id or 
+            project.mode == ProjectMode.SHARE):
         raise HTTPException(status_code=400, detail="Not enough permissions")
+
+    # Only update last_opened if user owns the project
+    if project.user_id == current_user.id:
+        project.last_opened = datetime.now()
+        session.add(project)
+        session.commit()
+        session.refresh(project)
 
     # Fetch video IDs associated with the project
     video_ids = session.exec(
@@ -67,6 +79,7 @@ def create_project(
     """
     project = Project.model_validate(project_in)
     project.user_id = current_user.id
+    project.last_opened = datetime.now()
     session.add(project)
     session.commit()
     session.refresh(project)
@@ -90,7 +103,7 @@ def update_project(
     project_data = project_in.model_dump(exclude_unset=True)
     for key, value in project_data.items():
         setattr(project, key, value)
-    
+    project.last_opened = datetime.now()
     session.add(project)
     session.commit()
     session.refresh(project)
@@ -145,6 +158,7 @@ def add_videos_to_project(
 
         association = ProjectVideoAssociation(project_id=project_id, video_id=video_id)
         session.add(association)
+    project.last_opened = datetime.now()
     session.commit()
     session.refresh(project)
     
@@ -190,7 +204,8 @@ def remove_videos_from_project(
         if not association:
             raise HTTPException(status_code=404, detail="Video is not part of this project")
 
-    session.delete(association)
+        session.delete(association)
+    project.last_opened = datetime.now()
     session.commit()
     session.refresh(project)
 
@@ -201,3 +216,52 @@ def remove_videos_from_project(
     ).all()
 
     return ProjectPublic(**project.model_dump(), video_ids=video_ids)
+
+
+@router.put("/{project_id}/edits", response_model=Message)
+def save_project_edits(
+    *,
+    session: SessionDep,
+    current_user: CurrentUser,
+    project_id: str,
+    edits_data: Dict[str, Any] = Body(...)
+) -> Any:
+    """
+    Save edit data for a project.
+    """
+    project = session.get(Project, project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    if not current_user.is_superuser and project.user_id != current_user.id:
+        raise HTTPException(status_code=400, detail="Not enough permissions")
+    
+    # Update the edits field
+    project.edits = edits_data
+    project.last_opened = datetime.now()
+    session.add(project)
+    session.commit()
+    
+    return Message(message="Project edits saved successfully")
+
+
+@router.get("/{project_id}/edits")
+def get_project_edits(
+    *,
+    session: SessionDep,
+    current_user: CurrentUser,
+    project_id: str
+) -> Any:
+    """
+    Get edit data for a project.
+    """
+    project = session.get(Project, project_id)
+    if not project:
+        raise HTTPException(status_code=404, detail="Project not found")
+    
+    # Check permissions: user owns the project, is superuser, or project is shared
+    if not (current_user.is_superuser or 
+            project.user_id == current_user.id or 
+            project.mode == ProjectMode.SHARE):
+        raise HTTPException(status_code=400, detail="Not enough permissions")
+    
+    return {"edits": project.edits or {}, "project_id": project_id}

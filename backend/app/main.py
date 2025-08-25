@@ -5,10 +5,12 @@ from fastapi.routing import APIRoute
 from starlette.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
 from loguru import logger
+import socketio
 
 from app.api.main import api_router
 from app.core.config import settings
 from app.tools.progress_handler import start_progress_consumer
+from app.socket_manager import sio, periodic_session_cleanup
 
 
 def custom_generate_unique_id(route: APIRoute) -> str:
@@ -18,17 +20,32 @@ def custom_generate_unique_id(route: APIRoute) -> str:
 if settings.SENTRY_DSN and settings.ENVIRONMENT != "local":
     sentry_sdk.init(dsn=str(settings.SENTRY_DSN), enable_tracing=True)
 
+async def run_periodic_session_cleanup():
+    """Run session cleanup every 45 minutes"""
+    while True:
+        try:
+            await asyncio.sleep(45 * 60) 
+            await periodic_session_cleanup()
+        except asyncio.CancelledError:
+            logger.info("Session cleanup task cancelled")
+            break
+        except Exception as e:
+            logger.error(f"Error in periodic session cleanup: {e}")
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     # Startup
     logger.info("Starting application...")
     consumer_task = asyncio.create_task(start_progress_consumer())
+    session_cleanup_task = asyncio.create_task(run_periodic_session_cleanup())
     
     try:
         yield
     finally:
         # Shutdown
-        logger.info("Shutting down progress consumer...")
+        logger.info("Shutting down background tasks...")
+        
+        # Cancel progress consumer
         consumer_task.cancel()
         try:
             await consumer_task
@@ -36,6 +53,16 @@ async def lifespan(app: FastAPI):
             logger.info("Progress consumer cancelled successfully")
         except Exception as e:
             logger.error(f"Error during consumer shutdown: {e}")
+        
+        # Cancel session cleanup task
+        session_cleanup_task.cancel()
+        try:
+            await session_cleanup_task
+        except asyncio.CancelledError:
+            logger.info("Session cleanup task cancelled successfully")
+        except Exception as e:
+            logger.error(f"Error during session cleanup shutdown: {e}")
+        
         logger.info("Application shutdown complete")
 
 app = FastAPI(
@@ -58,3 +85,6 @@ if settings.BACKEND_CORS_ORIGINS:
     )
 
 app.include_router(api_router, prefix=settings.API_V1_STR)
+
+# Integrate Socket.IO with FastAPI
+app = socketio.ASGIApp(sio, other_asgi_app=app, socketio_path="socket.io")

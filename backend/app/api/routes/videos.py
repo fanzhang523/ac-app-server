@@ -8,7 +8,7 @@ from sqlmodel import func, select
 from sqlalchemy import and_
 
 from app.api.deps import CurrentUser, SessionDep
-from app.models import Video, VideoCreate, VideoPublic, VideosPublic, VideoUpdate, Message, Tag, VideoTagAssociation, Project, ProjectVideoAssociation, User, TeamMembership
+from app.models import Video, VideoCreate, VideoPublic, VideosPublic, VideoUpdate, Message, Tag, VideoTagAssociation, Project, ProjectVideoAssociation, User, TeamMembership, ProjectMode
 from app.tools.azure import upload_file_to_blob_storage
 
 
@@ -91,54 +91,79 @@ def read_recent_videos(
     return VideosPublic(data=public_videos, count=len(public_videos))
 
 
-def user_has_video_access(session: SessionDep, video: Video, user: User) -> bool:
+def user_has_video_access(session: SessionDep, video: Video, user: User, project_id: str = None) -> bool:
     """
-    Check if a user has access to a video either by ownership or team membership.
+    Check if a user has access to a video either by ownership, team membership, or project access.
     Returns True if:
     1. User is a superuser
     2. User owns the video
-    3. User is in the same team as the video owner
+    3. Video is globally public
+    4. User is in the same team as the video owner
+    5. Video is accessible through a public/shared project (if project_id is provided)
     """
-    if user.is_superuser or video.user_id == user.id:
+    if user.is_superuser or video.user_id == user.id or video.is_public:
         return True
 
-    # Check team membership
-    # Get all teams that both the video owner and current user belong to
-    common_teams = session.exec(
-        select(TeamMembership.team_id)
-        .where(TeamMembership.user_id == user.id)
-        .where(TeamMembership.team_id.in_(
+    # Check project-based access if project_id is provided
+    if project_id:
+        project = session.get(Project, project_id)
+        if project:
+            # Check if the video is associated with this project
+            video_in_project = session.exec(
+                select(ProjectVideoAssociation)
+                .where(ProjectVideoAssociation.project_id == project_id)
+                .where(ProjectVideoAssociation.video_id == video.id)
+            ).first()
+            
+            if video_in_project:
+                # If project is public, anyone can access
+                if project.mode == ProjectMode.PUBLIC:
+                    return True
+                # If project is shared, allow access (you can add more specific logic here)
+                elif project.mode == ProjectMode.SHARE:
+                    return True
+
+    # Check team membership (only if video has a user_id)
+    if video.user_id:
+        # Get all teams that both the video owner and current user belong to
+        common_teams = session.exec(
             select(TeamMembership.team_id)
-            .where(TeamMembership.user_id == video.user_id)
-        ))
-    ).all()
+            .where(TeamMembership.user_id == user.id)
+            .where(TeamMembership.team_id.in_(
+                select(TeamMembership.team_id)
+                .where(TeamMembership.user_id == video.user_id)
+            ))
+        ).all()
+        
+        return len(common_teams) > 0
     
-    return len(common_teams) > 0
+    return False
 
 
 @router.get("/{id}", response_model=VideoPublic)
-def read_video(session: SessionDep, current_user: CurrentUser, id: int) -> Any:
+def read_video(session: SessionDep, current_user: CurrentUser, id: int, project_id: str = None) -> Any:
     """
-    Get video by ID.
+    Get video by ID. Optionally pass project_id to enable project-based access.
     """
     video = session.get(Video, id)
     
     if not video:
         raise HTTPException(status_code=404, detail="Video not found")
     
-    if not user_has_video_access(session, video, current_user):
+    if not (video.is_public or user_has_video_access(session, video, current_user, project_id)):
         raise HTTPException(
             status_code=403,
             detail="Not enough permissions"
         )
     
     tags_statement = (
-        select(Tag.name)
+        select(Tag)
         .join(VideoTagAssociation, VideoTagAssociation.tag_id == Tag.id)
         .where(VideoTagAssociation.video_id == video.id)
     )
     tags = session.exec(tags_statement).all()
-    public_video = VideoPublic(**video.model_dump(), tag_names=tags)
+    tag_names = [tag.name for tag in tags]
+    public_video = VideoPublic(**video.model_dump(), tag_names=tag_names)
     return public_video
 
 
@@ -153,13 +178,41 @@ def create_video(
     """
     Create new video and associate it with a project if project_id is provided.
     """
-    video = Video.model_validate(video_in)
+    # Extract tags before validation to avoid SQLAlchemy relationship issues
+    tags_list = video_in.tags
+    
+    # Create a dict from video_in excluding tags
+    video_data = video_in.model_dump(exclude={"tags"})
+    
+    # Create the video object
+    video = Video.model_validate(video_data)
     video.user_id = current_user.id  # Set the current user as the owner of the video
     session.add(video)
     session.commit()
     session.refresh(video)
 
-    public_video = VideoPublic(**video.model_dump(), tag_names=[])
+    # Handle tags if provided
+    tag_names = []
+    if tags_list:
+        for tag_name in tags_list:
+            tag = session.exec(select(Tag).where(Tag.name == tag_name)).one_or_none()
+            if not tag:
+                tag = Tag(name=tag_name)
+                session.add(tag)
+                session.commit()
+                session.refresh(tag)
+            
+            association = VideoTagAssociation(video_id=video.id, tag_id=tag.id)
+            session.add(association)
+            tag_names.append(tag_name)
+        session.commit()
+
+     # Prepare public video data
+    video_data_for_public = video.model_dump(mode="python")
+    video_data_for_public["id"] = video.id
+    video_data_for_public["user_id"] = video.user_id
+
+    public_video = VideoPublic(**video_data_for_public, tag_names=tag_names)
     
     # Associate video with a project if project_id is provided
     if video_in.project_id:
@@ -189,7 +242,8 @@ def update_video(
     if not video:
         raise HTTPException(status_code=404, detail="Video not found")
     
-    if not user_has_video_access(session, video, current_user):
+    # only owner can update it
+    if video.user_id != current_user.id:
         raise HTTPException(
             status_code=403,
             detail="Not enough permissions"
@@ -255,23 +309,34 @@ def update_video(
 @router.delete("/{id}", response_model=Message)
 def delete_video(session: SessionDep, current_user: CurrentUser, id: int) -> Any:
     """
-    Soft delete a video by removing user association.
+    Soft delete a video by removing user association and unlinking from projects.
+    Tags are preserved for potential recovery.
     """
     video = session.get(Video, id)
     if not video:
         raise HTTPException(status_code=404, detail="Video not found")
     
-    if not user_has_video_access(session, video, current_user):
+    # only owner can delete it
+    if video.user_id != current_user.id:
         raise HTTPException(
             status_code=403,
             detail="Not enough permissions"
         )
     
-    # Remove user association instead of deleting
+    # Remove all project associations
+    project_associations = session.exec(
+        select(ProjectVideoAssociation)
+        .where(ProjectVideoAssociation.video_id == video.id)
+    ).all()
+    
+    for association in project_associations:
+        session.delete(association)
+    
+    # Remove user association (tags are preserved)
     video.user_id = None
     session.add(video)
     session.commit()
-    return Message(message="Video unlinked from user")
+    return Message(message="Video soft deleted: removed from user and projects, tags preserved")
 
 
 @router.post("/{video_id}/tags", response_model=Message)
@@ -288,7 +353,7 @@ def add_tags_to_video(
     video = session.get(Video, video_id)
     if not video:
         raise HTTPException(status_code=404, detail="Video not found")
-    if not current_user.is_superuser and (video.user_id != current_user.id):
+    if not current_user.is_superuser and (video.user_id != current_user.id or video.user_id is None):
         raise HTTPException(status_code=400, detail="Not enough permissions")
 
     for tag_name in tag_names:
@@ -322,7 +387,7 @@ def remove_tags_from_video(
     video = session.get(Video, video_id)
     if not video:
         raise HTTPException(status_code=404, detail="Video not found")
-    if not current_user.is_superuser and (video.user_id != current_user.id):
+    if not current_user.is_superuser and (video.user_id != current_user.id or video.user_id is None):
         raise HTTPException(status_code=400, detail="Not enough permissions")
 
     for tag_name in tag_names:

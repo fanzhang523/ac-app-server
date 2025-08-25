@@ -1,21 +1,50 @@
-from datetime import datetime
+from datetime import datetime, timedelta
 import json
 import os
-from azure.storage.blob import BlobServiceClient, ContentSettings
+from azure.storage.blob import BlobServiceClient, ContentSettings, generate_blob_sas, BlobSasPermissions
+from typing import Optional
 from jinja2 import Template
 from pathlib import Path
 from loguru import logger
 from app.core.config import settings
+
 def get_blob_service_client_account_key():
-    account_url = os.getenv("AZURE_ACCOUNT_URL")
+    # For uploads, always use the direct storage account URL, not Front Door
+    storage_account_name = os.getenv("AZURE_STORAGE_ACCOUNT_NAME", "athleostorage")
+    direct_account_url = f"https://{storage_account_name}.blob.core.windows.net"
+    
     shared_access_key = os.getenv("AZURE_STORAGE_ACCESS_KEY")
     credential = shared_access_key
     if not shared_access_key:
         raise ValueError("AZURE_STORAGE_ACCESS_KEY environment variable is not set.")
-    # Create the BlobServiceClient object
-    blob_service_client = BlobServiceClient(account_url, credential=credential)
+    
+    # Create the BlobServiceClient object using direct storage URL
+    blob_service_client = BlobServiceClient(direct_account_url, credential=credential)
 
     return blob_service_client
+
+
+def get_audio_content_type(file_extension):
+    content_type_map = {
+        'mp3': 'audio/mpeg',
+        'wav': 'audio/wav',
+        'ogg': 'audio/ogg',
+        'aac': 'audio/aac',
+        'flac': 'audio/flac',
+        'm4a': 'audio/mp4'
+    }
+    return content_type_map.get(file_extension.lower(), 'audio/mpeg')
+
+
+def upload_audio_to_blob_storage(audio_file, 
+                                folder_name, 
+                                audio_name, 
+                                content_type=None,
+                                container_name="audio-data"):
+    blob_service_client = get_blob_service_client_account_key()
+    audio_blob_path = f"{folder_name}/{audio_name}"
+    audio_blob_client = blob_service_client.get_blob_client(container=container_name, blob=audio_blob_path)
+    audio_blob_client.upload_blob(audio_file, overwrite=True, content_settings=ContentSettings(content_type=content_type))
 
 
 def upload_file_to_blob_storage(video_file, 
@@ -118,3 +147,66 @@ def download_blob_content(blob_path, container_name=settings.AZURE_STORAGE_CONTA
             
     except Exception as e:
         raise ValueError(f"Failed to fetch blob: {str(e)}")
+
+
+def generate_blob_sas_url(
+    blob_path: str,
+    container_name: str = settings.AZURE_STORAGE_CONTAINER_NAME,
+    expiry_minutes: int = 15,
+    as_attachment: bool = False,
+    filename: Optional[str] = None,
+    content_type: Optional[str] = None,
+) -> str:
+    """
+    Generate a time-limited SAS URL for a blob so clients can access it directly.
+
+    Parameters
+    - blob_path: Path to the blob within the container
+    - container_name: Azure Blob Storage container name
+    - expiry_minutes: Minutes until the SAS expires
+    - as_attachment: If True, set Content-Disposition to attachment with optional filename
+    - filename: Optional filename for Content-Disposition
+    - content_type: Optional content type override on the SAS URL
+
+    Returns
+    - A full URL including SAS token
+    """
+    account_url = os.getenv("AZURE_ACCOUNT_URL")
+    if not account_url:
+        raise ValueError("AZURE_ACCOUNT_URL environment variable is not set.")
+
+    shared_access_key = os.getenv("AZURE_STORAGE_ACCESS_KEY")
+    if not shared_access_key:
+        raise ValueError("AZURE_STORAGE_ACCESS_KEY environment variable is not set.")
+
+    # Get account name from the storage account name (not from URL parsing)
+    # For Front Door or custom domains, we need the actual storage account name
+    storage_account_name = os.getenv("AZURE_STORAGE_ACCOUNT_NAME")
+    if not storage_account_name:
+        # Fallback: try to extract from blob service client if URL is standard format
+        try:
+            blob_service_client = get_blob_service_client_account_key()
+            storage_account_name = blob_service_client.account_name
+        except:
+            raise ValueError("AZURE_STORAGE_ACCOUNT_NAME environment variable is required when using Front Door or custom domains.")
+
+    content_disposition = None
+    if as_attachment:
+        safe_filename = filename or os.path.basename(blob_path)
+        content_disposition = f'attachment; filename="{safe_filename}"'
+
+    sas_token = generate_blob_sas(
+        account_name=storage_account_name,
+        container_name=container_name,
+        blob_name=blob_path,
+        account_key=shared_access_key,
+        permission=BlobSasPermissions(read=True),
+        expiry=datetime.utcnow() + timedelta(minutes=expiry_minutes),
+        content_type=content_type,
+        content_disposition=content_disposition,
+    )
+
+    # Ensure we don't end up with a double slash
+    account_url = account_url.rstrip('/')
+    blob_path_clean = blob_path.lstrip('/')
+    return f"{account_url}/{container_name}/{blob_path_clean}?{sas_token}"

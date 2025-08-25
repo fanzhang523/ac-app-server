@@ -14,6 +14,29 @@ password_field = Field(min_length=8, max_length=40)
 title_field = Field(min_length=1, max_length=255)
 
 # =============================================================================
+# Enums
+# =============================================================================
+
+class ProcessingStatus(str, Enum):
+    SKIPPED = "skipped"
+    PENDING = "pending"
+    ONGOING = "ongoing"
+    FINISHED = "finished"
+    ERROR = "error"
+
+class ProjectMode(str, Enum):
+    PRIVATE = "private"
+    SHARE = "share"
+    PUBLIC = "public"
+
+class ProjectRatio(str, Enum):
+    RATIO_16_9 = "16_9"
+    RATIO_9_16 = "9_16"
+    RATIO_1_1 = "1_1"
+    RATIO_4_3 = "4_3"
+    RATIO_3_4 = "3_4"
+
+# =============================================================================
 # Authentication Models
 # =============================================================================
 class Token(SQLModel):
@@ -40,6 +63,9 @@ class Message(SQLModel):
 # =============================================================================
 class UserBase(SQLModel):
     email: EmailStr = email_field
+    phone: str | None = Field(default=None, max_length=255)
+    first_name: str | None = Field(default=None, max_length=255)
+    last_name: str | None = Field(default=None, max_length=255)
     is_active: bool = True
     is_superuser: bool = False
     is_verified: bool = Field(default=False)  
@@ -62,19 +88,24 @@ class UserCreate(UserBase):
 
 class UserRegister(SQLModel):
     email: EmailStr = email_field
-    password: str = password_field
+    phone: str | None = Field(default=None, max_length=255)
+    first_name: str | None = Field(default=None, max_length=255)
+    last_name: str | None = Field(default=None, max_length=255)
     full_name: str | None = Field(default=None, max_length=255)
+    password: str = password_field
 
 class UserUpdate(UserBase):
-    email: EmailStr | None = Field(default=None, max_length=255)
-    password: str | None = Field(default=None, min_length=8, max_length=40)
+    pass
 
 class UserVerify(UserBase):
-    email: EmailStr | None = Field(default=None, max_length=255)
+    pass
 
 class UserUpdateMe(SQLModel):
     full_name: str | None = Field(default=None, max_length=255)
     email: EmailStr | None = Field(default=None, max_length=255)
+    phone: str | None = Field(default=None, max_length=255)
+    first_name: str | None = Field(default=None, max_length=255)
+    last_name: str | None = Field(default=None, max_length=255)
     is_verified: bool | None = Field(default=False)
     is_onboarded: bool | None = Field(default=False)
     is_agreement_accepted: bool | None = Field(default=False)
@@ -96,12 +127,14 @@ class User(UserBase, table=True):
     )
     items: list["Item"] = Relationship(back_populates="user")
     videos: list["Video"] = Relationship(back_populates="user")
+    audio: list["Audio"] = Relationship(back_populates="user")
     survey: "Survey" = Relationship(back_populates="user", sa_relationship_kwargs={"uselist": False})
     projects: list["Project"] = Relationship(back_populates="user")
     feedback: list["Feedback"] = Relationship(back_populates="user")
     session: list["Session"] = Relationship(back_populates="user")
     support: list["Support"] = Relationship(back_populates="user")
     export: list["Export"] = Relationship(back_populates="user")
+    published_exports: List["PublishedExport"] = Relationship(back_populates="user")
 
 
 class TeamBase(SQLModel):
@@ -117,6 +150,7 @@ class TeamPublic(TeamBase):
 
 class UserPublic(UserBase):
     id: int
+    is_survey_completed: bool = False
 
 class UsersPublic(SQLModel):
     data: list[UserPublic]
@@ -181,20 +215,33 @@ class TeamMemberPublic(SQLModel):
 # =============================================================================
 class ProjectBase(SQLModel):
     name: str = Field(max_length=255, description="Name of the project")
+    ratio: ProjectRatio | None = Field(default=ProjectRatio.RATIO_16_9, description="Ratio of the project")
     resolution: str | None = Field(default=None, description="Resolution of the project")
     fps: float | None = Field(default=None, description="Frames per second of the project")
+    last_opened: datetime | None = Field(default=None)
+    mode: ProjectMode = Field(default=ProjectMode.PRIVATE, description="Project visibility mode")
+    edits: Dict[str, Any] | None = Field(default=None, description="Project edit data stored as JSON", sa_column=Column(JSON))
 
 class ProjectCreate(ProjectBase):
     pass
 
 class ProjectUpdate(SQLModel):
     name: str | None = Field(default=None, max_length=255)
+    ratio: ProjectRatio | None = Field(default=None, description="Ratio of the project")
     resolution: str | None = Field(default=None)
     fps: float | None = Field(default=None)
+    last_opened: datetime | None = Field(default=None)
+    mode: ProjectMode | None = Field(default=None, description="Project visibility mode")
+    edits: Dict[str, Any] | None = Field(default=None, description="Project edit data stored as JSON")
+    
 
 class ProjectVideoAssociation(SQLModel, table=True):
     project_id: str = Field(foreign_key="project.id", primary_key=True)
     video_id: int = Field(foreign_key="video.id", primary_key=True)
+    
+class ProjectAudioAssociation(SQLModel, table=True):
+    project_id: str = Field(foreign_key="project.id", primary_key=True)
+    audio_id: str = Field(foreign_key="audio.id", primary_key=True)
 
 class Project(ProjectBase, table=True):
     id: str = Field(
@@ -204,7 +251,10 @@ class Project(ProjectBase, table=True):
     user_id: int | None = Field(default=None, foreign_key="user.id", nullable=False)
     user: User | None = Relationship(back_populates="projects")
     videos: List["Video"] = Relationship(back_populates="projects", link_model=ProjectVideoAssociation)
+    audio: List["Audio"] = Relationship(back_populates="projects", link_model=ProjectAudioAssociation)
     export: List["Export"] = Relationship(back_populates="project")
+    comments: List["Comment"] = Relationship(back_populates="project")
+    published_exports: List["PublishedExport"] = Relationship(back_populates="project")
 
 class ProjectPublic(ProjectBase):
     id: str
@@ -214,11 +264,6 @@ class ProjectPublic(ProjectBase):
 # =============================================================================
 # Video Models
 # =============================================================================
-class ProcessingStatus(str, Enum):
-    PENDING = "pending"
-    ONGOING = "ongoing"
-    FINISHED = "finished"
-    ERROR = "error"
 
 class VideoProcessingProgress(SQLModel):
     overall: int = 0
@@ -276,29 +321,66 @@ class VideoBase(ItemBase):
     )
     video_processing_status: str | None = Field(default=None)
     video_type: str | None = Field(default=None)
+    is_public: bool = Field(default=False)
 
 class VideoCreate(VideoBase):
     project_id: str | None = Field(default=None)
+    tags: List[str] | None = Field(default=None)
 
 class VideoUpdate(VideoBase):
     tags: List[str] | None = Field(default=None)
 
 class Video(VideoBase, table=True):
     id: int | None = Field(default=None, primary_key=True)
-    user_id: int | None = Field(default=None, foreign_key="user.id", nullable=False)
+    user_id: int | None = Field(default=None, foreign_key="user.id", nullable=True)
     user: User | None = Relationship(back_populates="videos")
     projects: List[Project] = Relationship(back_populates="videos", link_model=ProjectVideoAssociation)
     tags: List[Tag] | None = Relationship(back_populates="videos", link_model=VideoTagAssociation)
 
 class VideoPublic(VideoBase):
     id: int
-    user_id: int
+    user_id: int | None
     tag_names: List[str]
 
 class VideosPublic(SQLModel):
     data: list[VideoPublic]
     count: int
+    
+# =============================================================================
+# Audio Models
+# =============================================================================   
 
+class AudioBase(SQLModel):
+    audio_title: str = Field(max_length=255, description="Title of the audio")
+    audio_type: str = Field(max_length=255, description="Type of the audio")
+    audio_duration: float = Field(description="Duration of the audio")
+    audio_upload_dt: datetime | None = Field(default=None)
+    is_public: bool = Field(default=False)
+
+class AudioCreate(AudioBase):
+    pass
+
+class AudioUpdate(AudioBase):
+    pass
+
+class Audio(AudioBase, table=True):
+    id: str = Field(
+        default_factory=lambda: f"aud_{uuid4().hex[:8]}", 
+        primary_key=True
+    )
+    user_id: int | None = Field(default=None, foreign_key="user.id", nullable=True)
+    user: User | None = Relationship(back_populates="audio")
+    projects: List[Project] = Relationship(back_populates="audio", link_model=ProjectAudioAssociation)  
+
+
+class AudioPublic(AudioBase):
+    id: str
+
+class AudiosPublic(SQLModel):
+    data: list[AudioPublic]
+    count: int
+
+    
 # =============================================================================
 # Feedback and Support Models
 # =============================================================================
@@ -400,24 +482,23 @@ class ExportPublic(ExportBase):
 # Survey Models
 # =============================================================================
 class SurveyBase(SQLModel):
-    role_in_sports: str = Field(max_length=255, description="What's your role in sports?")
-    how_heard_about: str = Field(max_length=255, description="How did you first hear about SportsBuddy.ai?")
-    prompt_to_try: str = Field(max_length=255, description="What prompted you to try the SportsBuddy.ai?")
-    share_on_social_media: bool = Field(default=False, description="Do you plan to share the content on social media?")
-    social_media_platforms: str | None = Field(default=None, max_length=255, description="If yes, which platforms will you use?")
-    age: int | None = Field(default=None, description="What's your age?")
+    role_in_sports: str = Field(max_length=1000, description="What's your role(s) in sports?")
+    which_sports: str = Field(max_length=1000, description="Which sport are you interested in?")
+    prompt_to_try: str = Field(max_length=1000, description="What prompted you to try the Athleo.ai?")
+    mattered_feature: str | None = Field(default=None, max_length=1000, description="What features mattered most to you?")
+    social_media_platforms: str | None = Field(default=None, max_length=1000, description="If yes, which platforms will you use?")  
+    how_heard_about: str = Field(max_length=1000, description="How did you first hear about Athleo.ai?")
 
 class SurveyCreate(SurveyBase):
     pass
 
 class SurveyUpdate(SQLModel):
-    role_in_sports: str | None = Field(default=None, max_length=255, description="What's your role in sports?")
-    how_heard_about: str | None = Field(default=None, max_length=255, description="How did you first hear about SportsBuddy.ai?")
-    prompt_to_try: str | None = Field(default=None, max_length=255, description="What prompted you to try the SportsBuddy.ai?")
-    share_on_social_media: bool | None = Field(default=None, description="Do you plan to share the content on social media?")
-    social_media_platforms: str | None = Field(default=None, max_length=255, description="If yes, which platforms will you use?")
-    age: int | None = Field(default=None, description="What's your age?")
-
+    role_in_sports: str | None = Field(default=None, max_length=1000, description="What's your role in sports?")
+    which_sports: str | None = Field(default=None, max_length=1000, description="Which sport are you interested in?")    
+    prompt_to_try: str | None = Field(default=None, max_length=1000, description="What prompted you to try the Athleo.ai?")
+    mattered_feature: str | None = Field(default=None, max_length=1000, description="What features mattered most to you?")
+    social_media_platforms: str | None = Field(default=None, max_length=1000, description="If yes, which platforms will you use?")
+    how_heard_about: str | None = Field(default=None, max_length=1000, description="How did you first hear about Athleo.ai?")
 
 class Survey(SurveyBase, table=True):
     id: int | None = Field(default=None, primary_key=True)
@@ -439,5 +520,85 @@ class UploadBase(SQLModel):
     target_user_email: Optional[str] = Field(default=None)
 
 class UploadPublic(SQLModel):
+    data: List[Any]
+    status: str
+
+class ProgressPublic(SQLModel):
     data: Dict[str, Any]
     status: str
+
+# =============================================================================
+# Comment Models
+# =============================================================================
+class CommentBase(SQLModel):
+    text: str = Field(max_length=1000, description="Comment text")
+    timestamp: int | None = Field(default=None, description="Frame number where comment is pinned (optional)")
+    author_name: str = Field(max_length=255, description="Name of comment author")
+    author_avatar: str | None = Field(default=None, max_length=500, description="Avatar URL")
+    created_at: datetime = Field(default_factory=datetime.now)
+
+class CommentCreate(CommentBase):
+    project_id: str = Field(description="Project ID this comment belongs to")
+
+class CommentUpdate(SQLModel):
+    text: str | None = Field(default=None, max_length=1000)
+    timestamp: int | None = Field(default=None, description="Frame number where comment is pinned (optional)")
+
+class Comment(CommentBase, table=True):
+    id: str = Field(
+        default_factory=lambda: f"C{uuid4().hex[:8]}", 
+        primary_key=True
+    )
+    project_id: str = Field(foreign_key="project.id", nullable=False)
+    
+    # Relationship
+    project: Project | None = Relationship(back_populates="comments")
+
+class CommentPublic(CommentBase):
+    id: str
+    project_id: str
+
+class CommentsPublic(SQLModel):
+    data: list[CommentPublic]
+    count: int
+
+# =============================================================================
+# Published Export Models
+# =============================================================================
+class PublishedExportBase(SQLModel):
+    video_filename: str = Field(max_length=255, description="Original video filename")
+    created_at: datetime | None = Field(default_factory=datetime.now, nullable=True)
+    tags: str | None = Field(default=None, max_length=255, description="Tags for the published export")
+    description: str | None = Field(default=None, max_length=1000, description="Description of the published export")
+
+class PublishedExportCreate(PublishedExportBase):
+    id: str = Field(default_factory=lambda: f"{datetime.now().strftime('%m%d%y')}-{uuid4()}", primary_key=True)
+    project_id: str = Field(description="Project ID to share")
+    
+
+class PublishedExportGenerateLink(SQLModel):
+    project_id: str = Field(description="Project ID to share")
+    tags: str | None = Field(default=None, max_length=255, description="Tags for the published export")
+    description: str | None = Field(default=None, max_length=1000, description="Description of the published export")
+
+
+class PublishedExportUpdate(SQLModel):
+    video_filename: str | None = Field(default=None, max_length=255)
+    tags: str | None = Field(default=None, max_length=255, description="Tags for the published export")
+    description: str | None = Field(default=None, max_length=1000, description="Description of the published export")
+
+class PublishedExport(PublishedExportBase, table=True):
+    id: str | None = Field(default=None, primary_key=True)
+    project_id: str = Field(foreign_key="project.id", nullable=False)
+    user_id: int | None = Field(default=None, foreign_key="user.id", nullable=True)
+    user: User | None = Relationship(back_populates="published_exports")
+    project: Project | None = Relationship(back_populates="published_exports")
+
+class PublishedExportPublic(PublishedExportBase):
+    id: str
+    project_id: str
+    user_id: int | None
+
+class PublishedExportsPublic(SQLModel):
+    data: list[PublishedExportPublic]
+    count: int

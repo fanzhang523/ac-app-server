@@ -176,7 +176,7 @@ async def start_progress_consumer():
         try:
             # Get all messages currently in the queue
             while True:
-                message = redis_client.rpop(progress_handler.PROGRESS_QUEUE)
+                message = redis_client.lpop(progress_handler.PROGRESS_QUEUE)
                 
                 if not message:
                     break
