@@ -126,7 +126,7 @@ class QueueService:
             queue_key = f"{self.config.POSITION_PREFIX}{queue_name}"
             
             # Get position in sorted set (0-based)
-            position = self.redis_client.zrevrank(queue_key, task_id)
+            position = self.redis_client.zrank(queue_key, task_id)
             
             if position is not None:
                 logger.debug(f"Task {task_id} is at position {position} in {task_name} queue")

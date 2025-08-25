@@ -31,7 +31,7 @@ router = APIRouter()
 ENVIRONMENT = settings.ENVIRONMENT
 ORCHESTRATOR_APP_URL = "http://172.17.0.1:5000" if ENVIRONMENT == "local" else settings.ORCHESTRATOR_APP_URL
 # BLOB_CONTAINER = "video-data-dev" if ENVIRONMENT in ("local", "staging") else "video-data"
-BLOB_CONTAINER = "video-data"
+BLOB_CONTAINER = settings.AZURE_STORAGE_CONTAINER_NAME
 
 class VideoClip(BaseModel):
     start_time: float
@@ -668,22 +668,9 @@ async def handle_data_progress(video: Video) -> ProgressPublic:
             if tracking_task_id:
                 positions['tracking'] = queue_service.get_task_position('tracking', tracking_task_id)
             
-            segmentation_task_id = queue_service.get_task_id('segmentation', video.game_id)
-            if segmentation_task_id:
-                positions['segmentation'] = queue_service.get_task_position('segmentation', segmentation_task_id)
-            
-            # Get the minimum valid position
-            valid_positions = [pos for pos in positions.values() if pos != float('inf')]
-            overall_position = min(valid_positions) if valid_positions else "unknown"
-            
             return ProgressPublic(
                 data={
                     "position": positions.get('tracking', "unknown"),
-                    "overall_position": overall_position,
-                    "queue_details": {
-                        "tracking_position": positions.get('tracking', "unknown"),
-                        "segmentation_position": positions.get('segmentation', "unknown")
-                    }
                 },
                 status=status
             )
@@ -766,22 +753,9 @@ async def handle_mask_progress(video: Video) -> ProgressPublic:
             if segmentation_task_id:
                 positions['segmentation'] = queue_service.get_task_position('segmentation', segmentation_task_id)
             
-            tracking_task_id = queue_service.get_task_id('tracking', video.game_id)
-            if tracking_task_id:
-                positions['tracking'] = queue_service.get_task_position('tracking', tracking_task_id)
-            
-            # Get the minimum valid position
-            valid_positions = [pos for pos in positions.values() if pos != float('inf')]
-            overall_position = min(valid_positions) if valid_positions else "unknown"
-            
             return ProgressPublic(
                 data={
                     "position": positions.get('segmentation', "unknown"),
-                    "overall_position": overall_position,
-                    "queue_details": {
-                        "segmentation_position": positions.get('segmentation', "unknown"),
-                        "tracking_position": positions.get('tracking', "unknown")
-                    }
                 },
                 status=status
             )

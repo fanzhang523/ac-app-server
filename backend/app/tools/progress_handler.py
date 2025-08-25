@@ -16,7 +16,6 @@ import copy
 
 class TaskStatus(str, Enum):
     PENDING = "pending"
-    PROCESSING = "processing"
     ONGOING = "ongoing"
     HALF_FINISHED = "half-finished"
     FINISHED = "finished"
@@ -219,19 +218,18 @@ class ProgressHandler:
             # Update video progress
             video.video_processing_progress = current_progress
             
-            # Update processing status
-            if status in TaskStatus.ERROR:
-                if error_message:
-                    video.video_processing_status = f"{error_message}"
-                else:
-                    video.video_processing_status = "Processing failed"
-                logger.info(f"Video {video_id} processing failed for task {task_type}: {error_message or 'No error message provided'}")
-            elif self._is_processing_complete(current_progress):
-                video.video_processing_status = "Processing completed"
+            # Simplified processing status update
+            if status == TaskStatus.ERROR and error_message:
+                video.video_processing_status = error_message
+                logger.info(f"Video {video_id} processing failed for task {task_type}: {error_message}")
+            else:
+                video.video_processing_status = f"{task_type}: {status}"
+
+            if self._is_processing_complete(current_progress):
+                video.video_processing_status = "All completed"
                 video.video_upload_comp_dt = datetime.now()
                 logger.info(f"Video {video_id} processing completed")
-            elif current_progress['overall'] > 0:
-                video.video_processing_status = "Processing in progress"
+
             
             # Commit changes
             session.add(video)
