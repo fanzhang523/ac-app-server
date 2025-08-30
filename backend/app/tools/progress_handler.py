@@ -140,6 +140,14 @@ class ProgressHandler:
                 updated_data.append(entry_dict)
                 continue
             
+            # Special case: when encode_video is finished, mark sprite, webvtt, and thumbnail as finished too
+            if (task_type == TaskType.ENCODE_VIDEO and 
+                status == TaskStatus.FINISHED and 
+                entry_dict['type'] in ['sprite', 'webvtt', 'thumbnail']):
+                entry_dict['status'] = TaskStatus.FINISHED
+                updated_data.append(entry_dict)
+                continue
+            
             # Update status based on entry type and task type
             if self._should_update_entry_status(entry_dict['type'], task_type):
                 if entry_dict['type'] == 'data':

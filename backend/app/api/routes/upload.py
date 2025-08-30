@@ -341,27 +341,6 @@ async def upload_video(
             logger.error(f"[Error: Failed to upload video to blob storage].")
             raise HTTPException(status_code=500, detail=error_message)
     
-        # create video
-        video_in = VideoCreate(
-            title=video_name,
-            video_name_extension=file_ext,
-            game_id=video_id,
-            user_id=current_user.id,
-            video_upload_dt=datetime.now(),
-            project_id=upload_in.project_id,
-            video_type=upload_in.sports_type,
-            tags=video_tags
-        )
-    
-        
-        video_create = create_video(
-            session=session, 
-            current_user=current_user, 
-            video_in=video_in
-        )
-        
-
-
         logger.info(f"[Submit pre-check task for {video_id}].")
         # send pre-check task to orchestrator app
         pre_check_url = f'{ORCHESTRATOR_APP_URL}/pre_check'
@@ -385,9 +364,6 @@ async def upload_video(
             raise HTTPException(status_code=pre_check_response.status_code, detail=error_message)
         
         video_info = pre_check_response.json().get("data")
-        video_database_id = video_create.id
-        # append video_create.id to video_meta
-        video_info["id"] = video_database_id
         
         # Check for abnormal FPS after pre-check
         video_fps = video_info.get("video_fps")
@@ -400,32 +376,49 @@ async def upload_video(
                 }
             }
             raise HTTPException(status_code=400, detail=error_message)
-    
-        # Create common video update fields
-        video_update_fields = {
-            "video_start_frame": video_info.get("video_start_frame"),
-            "video_max_frame": video_info.get("video_max_frame"),
-            "video_fps": video_info.get("video_fps"),
-            "video_duration": video_info.get("video_duration"),
-            "video_width": video_info.get("video_width"),
-            "video_height": video_info.get("video_height"),
-            "video_player_meta": video_info.get("video_player_meta"),
-            "video_upload_dt": datetime.now(),
-            "video_processing_status": "Transcoding started"
-        }
-        
-        # Add video_data_to_load only if skip_processing is True
+            
+        # Prepare video_data_to_load for skip_processing mode
+        video_data_to_load = None
         if skip_processing:
-            video_info["video_data_to_load"] = [
+            video_data_to_load = [
                 {"type": "video", "required": True, "status": ProcessingStatus.PENDING.value},
+                {"type": "sprite", "required": True, "status": ProcessingStatus.PENDING.value},
+                {"type": "webvtt", "required": True, "status": ProcessingStatus.PENDING.value},
+                {"type": "thumbnail", "required": False, "status": ProcessingStatus.PENDING.value},
                 {"type": "data", "required": False, "status": ProcessingStatus.SKIPPED.value},
                 {"type": "mask", "required": False, "status": ProcessingStatus.SKIPPED.value}
             ]
-            video_update_fields["video_data_to_load"] = video_info.get("video_data_to_load")
+            video_info["video_data_to_load"] = video_data_to_load
         
-        video_update = VideoUpdate(**video_update_fields)
-            
-        _ = update_video(session=session, current_user=current_user, id=video_database_id, video_in=video_update)
+        # Create video in database with all information including pre-check metadata
+        video_in = VideoCreate(
+            title=video_name,
+            video_name_extension=file_ext,
+            game_id=video_id,
+            user_id=current_user.id,
+            video_upload_dt=datetime.now(),
+            project_id=upload_in.project_id,
+            video_type=upload_in.sports_type,
+            tags=video_tags,
+            video_start_frame=video_info.get("video_start_frame"),
+            video_max_frame=video_info.get("video_max_frame"),
+            video_fps=video_info.get("video_fps"),
+            video_duration=video_info.get("video_duration"),
+            video_width=video_info.get("video_width"),
+            video_height=video_info.get("video_height"),
+            video_player_meta=video_info.get("video_player_meta"),
+            video_processing_status="Transcoding started",
+            video_data_to_load=video_info.get("video_data_to_load")
+        )
+        video_create = create_video(
+            session=session, 
+            current_user=current_user, 
+            video_in=video_in
+        )
+        
+        video_database_id = video_create.id
+        # append video_create.id to video_meta
+        video_info["id"] = video_database_id
         logger.info(f"[Added video {video_id} info to database].")
 
         if not skip_processing:
@@ -513,7 +506,7 @@ async def get_progress(
     """Get progress information for a video with improved error handling"""
     try:
         # Validate progress type
-        valid_types = ["video", "data", "mask"]
+        valid_types = ["video", "data", "mask", "sprite", "webvtt", "thumbnail"]
         if type not in valid_types:
             logger.warning(f"Invalid progress type '{type}' requested for video {id}")
             raise HTTPException(
@@ -553,7 +546,12 @@ async def get_progress(
             return await handle_data_progress(video)
         elif type == "mask":
             return await handle_mask_progress(video)
-            
+        elif type == "sprite":
+            return await handle_video_progress(video, asset_type="sprite")
+        elif type == "webvtt":
+            return await handle_video_progress(video, asset_type="webvtt")
+        elif type == "thumbnail":
+            return await handle_video_progress(video, asset_type="thumbnail")
     except HTTPException:
         # Re-raise HTTP exceptions as-is
         raise
@@ -564,7 +562,7 @@ async def get_progress(
             detail={"status": "error", "data": {"message": "Internal server error"}}
         )
 
-async def handle_video_progress(video: Video) -> ProgressPublic:
+async def handle_video_progress(video: Video, asset_type: str = "video") -> ProgressPublic:
     """Handle video encoding progress with improved error handling"""
     try:
         queue_service = get_queue_service()
@@ -606,7 +604,7 @@ async def handle_video_progress(video: Video) -> ProgressPublic:
         elif status == "ongoing":
             return ProgressPublic(
                 data={
-                    "type": "video",
+                    "type": asset_type,
                     "progress": max(0, min(1, progress_data['video'] / 100))
                 },
                 status=status
@@ -614,14 +612,14 @@ async def handle_video_progress(video: Video) -> ProgressPublic:
             
         elif status == "finished":
             return ProgressPublic(
-                data={"type": "video", "progress": 1.0},
+                data={"type": asset_type, "progress": 1.0},
                 status=status
             )
         
         elif status == "error":
             error_message = video.video_processing_status.split("--")[0]
             return ProgressPublic(
-                data={"type": "video", "message": error_message},
+                data={"type": asset_type, "message": error_message},
                 status=status
             )
         
