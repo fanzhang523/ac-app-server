@@ -94,16 +94,24 @@ class QueueService:
         queue_key = f"{self.config.POSITION_PREFIX}{queue}"
         
         # Get all tasks with their scores
-        tasks = self.redis_client.zrevrange(queue_key, 0, -1, withscores=True)
+        tasks = self.redis_client.zrange(queue_key, 0, -1, withscores=True)
         queue_length = self.redis_client.zcard(queue_key)
         
         task_list = []
         for idx, (task_id, score) in enumerate(tasks):
             try:
+                # Decode priority and enqueue time from composite score
+                # score = -priority * BASE + mills
+                BASE = 10_000_000_000_000
+                raw_score = int(score)
+                decoded_priority = int(((-raw_score) + BASE - 1) // BASE)
+                enqueued_ms = int(raw_score + decoded_priority * BASE)
+
                 task_list.append({
                     "task_id": task_id.decode('utf-8') if isinstance(task_id, bytes) else str(task_id),
-                    "priority": int(float(score)),
-                    "position": idx
+                    "priority": decoded_priority,
+                    "position": idx,
+                    "enqueued_ms": enqueued_ms
                 })
             except (ValueError, UnicodeDecodeError) as e:
                 logger.warning(f"Error processing task in queue {queue}: {e}")
