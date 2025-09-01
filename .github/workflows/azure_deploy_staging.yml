@@ -34,7 +34,7 @@ jobs:
           context: ./backend
           file: ./backend/Dockerfile
           push: true
-          tags: ${{ secrets.ACR_NAME }}.azurecr.io/backend:staging
+          tags: ${{ secrets.ACR_NAME }}.azurecr.io/ac-app-service:staging
 
       - name: Azure Login
         uses: azure/login@v1
@@ -44,6 +44,6 @@ jobs:
       - name: Deploy to Azure Staging Slot
         uses: azure/webapps-deploy@v2
         with:
-          app-name: sportsbuddy-service-v2
+          app-name: athleo-creator-app-service
           slot-name: staging
-          images: ${{ secrets.ACR_NAME }}.azurecr.io/backend:staging
+          images: ${{ secrets.ACR_NAME }}.azurecr.io/ac-app-service:staging
