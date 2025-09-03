@@ -10,8 +10,7 @@ from app.core.config import settings
 router = APIRouter()
 
 ENVIRONMENT = settings.ENVIRONMENT
-# BLOB_CONTAINER = "video-data-dev" if ENVIRONMENT in ("local", "staging") else "video-data"
-VIDEO_BLOB_CONTAINER = "video-data"
+VIDEO_BLOB_CONTAINER = settings.AZURE_STORAGE_CONTAINER_NAME
 AUDIO_BLOB_CONTAINER = "audio-data"
 
 @router.get("/videos/{id}/fetch")
@@ -28,6 +27,9 @@ def fetch_file(
     game_id = video.game_id.strip()
     file_paths = {
         'video': f"{game_id}/{game_id}.{video_extension}",
+        'thumbnail': f"{game_id}/{game_id}_thumbnail.jpg",
+        'sprite': f"{game_id}/{game_id}_sprite.jpg",
+        'webvtt': f"{game_id}/{game_id}_sprite.vtt",
         'mask': f"{game_id}/{game_id}-mask.mp4",
         'data': f"{game_id}/{game_id}-data.json",
     }
