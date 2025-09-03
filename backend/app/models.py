@@ -307,7 +307,10 @@ class VideoBase(ItemBase):
         default_factory=lambda: [
             {"type": "video", "required": True, "status": ProcessingStatus.PENDING.value},
             {"type": "data", "required": False, "status": ProcessingStatus.PENDING.value},
-            {"type": "mask", "required": False, "status": ProcessingStatus.PENDING.value}
+            {"type": "mask", "required": False, "status": ProcessingStatus.PENDING.value},
+            {"type": "sprites", "required": True, "status": ProcessingStatus.PENDING.value},
+            {"type": "webvtt", "required": True, "status": ProcessingStatus.PENDING.value},
+            {"type": "thumbnail", "required": False, "status": ProcessingStatus.PENDING.value}
         ],
         sa_column=Column(JSON)
     )
