@@ -28,6 +28,7 @@ class TikTokUserInfo(BaseModel):
     union_id: str | None = None
     display_name: str
     avatar_large: str | None = None
+    email: str | None = None  # Email if user grants permission
 
 
 async def exchange_code_for_token(
@@ -86,7 +87,7 @@ async def get_tiktok_user_info(access_token: str) -> TikTokUserInfo:
     }
     
     params = {
-        "fields": "open_id,union_id,avatar_url,display_name"
+        "fields": "open_id,union_id,avatar_url,display_name,email"  # Request email if available
     }
     
     async with httpx.AsyncClient() as client:
@@ -147,33 +148,53 @@ async def tiktok_oauth_authenticate(
         )
         
         if not user:
-            # Check if user exists by email (if TikTok provides email)
-            # TikTok doesn't provide email in basic scope, so we generate a placeholder
-            placeholder_email = f"tiktok_{tiktok_user.open_id}@oauth.local"
+            # Determine email to use
+            if tiktok_user.email:
+                # TikTok provided an email, check if user exists with this email
+                user = crud.get_user_by_email(session=session, email=tiktok_user.email)
+                email_to_use = tiktok_user.email
+            else:
+                # No email from TikTok, use placeholder
+                email_to_use = f"tiktok_{tiktok_user.open_id}@oauth.local"
+                user = crud.get_user_by_email(session=session, email=email_to_use)
             
-            user = crud.get_user_by_email(session=session, email=placeholder_email)
-            
-            if not user:
+            if user:
+                # Existing user found by email - link OAuth account
+                if user.oauth_provider and user.oauth_provider != "tiktok":
+                    # User already linked to different OAuth provider
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail=f"This email is already linked to {user.oauth_provider} login"
+                    )
+                
+                # Update existing user with OAuth info
+                user.oauth_provider = "tiktok"
+                user.oauth_provider_id = tiktok_user.open_id
+                if tiktok_user.avatar_large and not user.avatar_url:
+                    user.avatar_url = tiktok_user.avatar_large
+                session.add(user)
+                session.commit()
+                session.refresh(user)
+            else:
                 # Create new user
+                # Generate unique username
+                base_username = tiktok_user.display_name.lower().replace(' ', '_')
+                username = base_username
+                counter = 1
+                while crud.get_user_by_username(session=session, username=username):
+                    username = f"{base_username}_{counter}"
+                    counter += 1
+                
                 user_create = UserCreateOAuth(
-                    email=placeholder_email,
+                    email=email_to_use,
                     full_name=tiktok_user.display_name,
                     is_verified=True,  # OAuth users are pre-verified
                     oauth_provider="tiktok",
                     oauth_provider_id=tiktok_user.open_id,
                     avatar_url=tiktok_user.avatar_large,
-                    username=f"tiktok_{tiktok_user.open_id[:8]}"
+                    username=username
                 )
                 user = crud.create_user_oauth(session=session, user_create=user_create)
-            else:
-                # Update existing user with OAuth info
-                user.oauth_provider = "tiktok"
-                user.oauth_provider_id = tiktok_user.open_id
-                if tiktok_user.avatar_large:
-                    user.avatar_url = tiktok_user.avatar_large
-                session.add(user)
-                session.commit()
-                session.refresh(user)
         
         # Generate JWT token
         access_token = security.create_access_token(
