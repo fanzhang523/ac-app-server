@@ -87,7 +87,7 @@ async def get_tiktok_user_info(access_token: str) -> TikTokUserInfo:
     }
     
     params = {
-        "fields": "open_id,union_id,avatar_url,display_name,email"  # Request email if available
+        "fields": "open_id,union_id,avatar_url,display_name"  # TikTok v2 doesn't provide email
     }
     
     async with httpx.AsyncClient() as client:
@@ -148,15 +148,16 @@ async def tiktok_oauth_authenticate(
         )
         
         if not user:
-            # Determine email to use
-            if tiktok_user.email:
-                # TikTok provided an email, check if user exists with this email
-                user = crud.get_user_by_email(session=session, email=tiktok_user.email)
-                email_to_use = tiktok_user.email
-            else:
-                # No email from TikTok, use placeholder
-                email_to_use = f"tiktok_{tiktok_user.open_id}@oauth.local"
-                user = crud.get_user_by_email(session=session, email=email_to_use)
+            # TikTok doesn't provide email in v2 API
+            if not tiktok_user.email:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="TikTok login requires an email address. Please sign up with email first, then link your TikTok account."
+                )
+            
+            # TikTok provided an email, check if user exists with this email
+            user = crud.get_user_by_email(session=session, email=tiktok_user.email)
+            email_to_use = tiktok_user.email
             
             if user:
                 # Existing user found by email - link OAuth account
