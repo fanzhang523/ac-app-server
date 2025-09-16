@@ -79,12 +79,14 @@ class ProgressHandler:
     def _init_redis(self) -> redis.StrictRedis:
         """Initialize Redis connection with proper error handling"""
         try:
+            # SSL should be disabled for local development
+            use_ssl = settings.ENVIRONMENT != "local"
             return redis.StrictRedis(
                 host=settings.REDIS_HOST,
                 port=settings.REDIS_PORT,
                 db=settings.REDIS_DB,
                 password=settings.REDIS_PASSWORD,
-                ssl=True,
+                ssl=use_ssl,
                 socket_timeout=5,
                 socket_connect_timeout=5,
                 retry_on_timeout=True

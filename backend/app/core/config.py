@@ -136,5 +136,9 @@ class Settings(BaseSettings):
     ORCHESTRATOR_APP_URL: str
 
     VIDEO_PROGRESS_QUEUE: str
+    
+    # OAuth settings
+    TIKTOK_CLIENT_KEY: str | None = None
+    TIKTOK_CLIENT_SECRET: str | None = None
 
 settings = Settings()  # type: ignore
