@@ -35,22 +35,28 @@ async def exchange_code_for_token(
     redirect_uri: str, 
     code_verifier: str | None = None
 ) -> str:
-    """Exchange TikTok authorization code for access token"""
-    url = "https://open-api.tiktok.com/oauth/access_token/"
+    """Exchange TikTok authorization code for access token using v2 API"""
+    url = "https://open.tiktokapis.com/v2/oauth/token/"
     
-    params = {
+    headers = {
+        "Content-Type": "application/x-www-form-urlencoded",
+        "Cache-Control": "no-cache"
+    }
+    
+    data = {
         "client_key": settings.TIKTOK_CLIENT_KEY,
         "client_secret": settings.TIKTOK_CLIENT_SECRET,
         "code": code,
         "grant_type": "authorization_code",
+        "redirect_uri": redirect_uri,
     }
     
     # Add code_verifier if provided (required for PKCE)
     if code_verifier:
-        params["code_verifier"] = code_verifier
+        data["code_verifier"] = code_verifier
     
     async with httpx.AsyncClient() as client:
-        response = await client.post(url, params=params)
+        response = await client.post(url, headers=headers, data=data)
     
     if response.status_code != 200:
         raise HTTPException(
@@ -60,8 +66,8 @@ async def exchange_code_for_token(
     
     data = response.json()
     
-    # TikTok returns access_token in data.data.access_token
-    access_token = data.get("data", {}).get("access_token")
+    # TikTok v2 returns access_token directly
+    access_token = data.get("access_token")
     if not access_token:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
@@ -72,19 +78,24 @@ async def exchange_code_for_token(
 
 
 async def get_tiktok_user_info(access_token: str) -> TikTokUserInfo:
-    """Get user info from TikTok API"""
-    url = "https://open-api.tiktok.com/user/info/"
+    """Get user info from TikTok API v2"""
+    url = "https://open.tiktokapis.com/v2/user/info/"
+    
+    headers = {
+        "Authorization": f"Bearer {access_token}"
+    }
+    
+    params = {
+        "fields": "open_id,union_id,avatar_url,display_name"
+    }
     
     async with httpx.AsyncClient() as client:
-        response = await client.get(
-            url,
-            params={"access_token": access_token, "fields": "open_id,union_id,display_name,avatar_large"}
-        )
+        response = await client.get(url, headers=headers, params=params)
     
     if response.status_code != 200:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Failed to get user info from TikTok"
+            detail=f"Failed to get user info from TikTok: {response.text}"
         )
     
     data = response.json()
@@ -95,6 +106,10 @@ async def get_tiktok_user_info(access_token: str) -> TikTokUserInfo:
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid user info response from TikTok"
         )
+    
+    # Map avatar_url to avatar_large for compatibility
+    if user_info.get("avatar_url"):
+        user_info["avatar_large"] = user_info["avatar_url"]
     
     return TikTokUserInfo(**user_info)
 
