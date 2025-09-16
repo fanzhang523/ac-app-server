@@ -38,13 +38,22 @@ def send_email(
     subject: str = "",
     html_content: str = "",
 ) -> None:
+    logging.info(f"send_email called - emails_enabled: {settings.emails_enabled}")
+    logging.info(f"SMTP settings - host: {settings.SMTP_HOST}, port: {settings.SMTP_PORT}, from: {settings.EMAILS_FROM_EMAIL}")
+    
+    if not settings.emails_enabled:
+        logging.error("Emails not enabled! SMTP_HOST and EMAILS_FROM_EMAIL must be set.")
+        raise Exception("no provided configuration for email variables")
+    
     assert settings.emails_enabled, "no provided configuration for email variables"
     message = emails.Message(
         subject=subject,
         html=html_content,
         mail_from=(settings.EMAILS_FROM_NAME, settings.EMAILS_FROM_EMAIL),
     )
-    smtp_options = {"host": settings.SMTP_HOST, "port": settings.SMTP_PORT}
+    # Temporary override for MailHog testing
+    smtp_options = {"host": "athleo-mailhog", "port": settings.SMTP_PORT}
+    # smtp_options = {"host": settings.SMTP_HOST, "port": settings.SMTP_PORT}
     if settings.SMTP_TLS:
         smtp_options["tls"] = True
     elif settings.SMTP_SSL:

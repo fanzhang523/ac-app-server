@@ -33,11 +33,18 @@ class Settings(BaseSettings):
     ACCESS_TOKEN_EXPIRE_MINUTES: int = 60 * 24 * 8
     DOMAIN: str = "localhost"
     ENVIRONMENT: Literal["local", "staging", "production"] = "local"
+    
+    # OAuth and external URLs
+    BACKEND_URL: str | None = None
+    FRONTEND_URL: str | None = None
 
     @computed_field  # type: ignore[misc]
     @property
     def server_host(self) -> str:
-        # Use HTTPS for anything other than local development
+        # Use explicit BACKEND_URL if provided
+        if self.BACKEND_URL:
+            return self.BACKEND_URL
+        # Otherwise fall back to domain-based URL
         if self.ENVIRONMENT == "local":
             return f"http://{self.DOMAIN}"
         return f"https://{self.DOMAIN}"

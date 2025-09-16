@@ -11,12 +11,16 @@ services:
       - "5432:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
+    networks:
+      - athleo-network
 
   redis:
     image: redis:7-alpine
     command: redis-server --requirepass localredis123
     ports:
       - "6379:6379"
+    networks:
+      - athleo-network
 
   backend:
     build:
@@ -36,6 +40,13 @@ services:
     environment:
       - POSTGRES_SERVER=db
       - REDIS_HOST=redis
+    networks:
+      - athleo-network
 
 volumes:
   postgres_data:
+
+networks:
+  athleo-network:
+    name: athleo-network
+    driver: bridge
