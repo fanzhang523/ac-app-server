@@ -13,6 +13,8 @@ class QueueType(str, Enum):
     ENCODE_VIDEO = "encode_video"
     TRACKING = "tracking"
     SEGMENTATION = "segmentation"
+    DETECTION = "detection"
+    DATA_POST_PROCESSING = "data_post_processing"
 
 class QueueConfig:
     """Configuration for queue settings"""
@@ -24,13 +26,17 @@ class QueueConfig:
         QueueType.ENCODE_VIDEO: settings.RABBITMQ_ENCODE_VIDEO_QUEUE,
         QueueType.TRACKING: settings.RABBITMQ_TRACKING_QUEUE,
         QueueType.SEGMENTATION: settings.RABBITMQ_SEGMENTATION_QUEUE,
+        QueueType.DETECTION: settings.RABBITMQ_DETECTION_QUEUE,
+        QueueType.DATA_POST_PROCESSING: settings.RABBITMQ_DATA_POST_PROCESSING_QUEUE,
     }
     
     # Task to queue mapping
     TASK_QUEUE_MAPPING = {
         'encode_video': QUEUE_NAMES[QueueType.ENCODE_VIDEO],
         'tracking': QUEUE_NAMES[QueueType.TRACKING],
-        'segmentation': QUEUE_NAMES[QueueType.SEGMENTATION]
+        'segmentation': QUEUE_NAMES[QueueType.SEGMENTATION],
+        'detection': QUEUE_NAMES[QueueType.DETECTION],
+        'data_post_processing': QUEUE_NAMES[QueueType.DATA_POST_PROCESSING]
     }
     
     @classmethod

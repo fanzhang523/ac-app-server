@@ -266,19 +266,17 @@ class ProjectPublic(ProjectBase):
 # =============================================================================
 
 class VideoProcessingProgress(SQLModel):
-    overall: int = 0
     video: int = 0
     data: Dict[str, int] = Field(
-        default_factory=lambda: {"tracking": 0, "pose_estimation": 0}
+        default_factory=lambda: {"tracking": 0, "detection": 0, "post_processing": 0}
     )
     mask: int = 0
 
     def to_dict(self) -> Dict[str, Any]:
         return {
-            "overall": self.overall,
             "video": self.video,
             "data": self.data,
-            "mask": self.mask
+            "mask": self.mask,
         }
 
 class VideoTagAssociation(SQLModel, table=True):
@@ -322,7 +320,10 @@ class VideoBase(ItemBase):
         default_factory=lambda: VideoProcessingProgress().to_dict(),
         sa_column=Column(JSON)
     )
-    video_processing_status: str | None = Field(default=None)
+    video_processing_status: Dict[str, str] | None = Field(
+        default=None,
+        sa_column=Column(JSON)
+    )
     video_type: str | None = Field(default=None)
     is_public: bool = Field(default=False)
 

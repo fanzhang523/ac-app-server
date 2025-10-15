@@ -29,9 +29,12 @@ router = APIRouter()
     
 # ip addr show docker0  
 ENVIRONMENT = settings.ENVIRONMENT
-ORCHESTRATOR_APP_URL = "http://172.17.0.1:5000" if ENVIRONMENT == "local" else settings.ORCHESTRATOR_APP_URL
+ORCHESTRATOR_APP_URL = settings.ORCHESTRATOR_APP_URL
+# ORCHESTRATOR_APP_URL = "http://172.17.0.1:5000" if ENVIRONMENT == "local" else settings.ORCHESTRATOR_APP_URL
 # BLOB_CONTAINER = "video-data-dev" if ENVIRONMENT in ("local", "staging") else "video-data"
 BLOB_CONTAINER = settings.AZURE_STORAGE_CONTAINER_NAME
+
+print(f"ORCHESTRATOR_APP_URL: {ORCHESTRATOR_APP_URL}")
 
 class VideoClip(BaseModel):
     start_time: float
@@ -80,7 +83,22 @@ def create_new_user_from_email(target_user_email: str, session: SessionDep) -> C
                 html_content=temp_password_email.html_content,
             )
     
-    return target_user    
+    return target_user
+
+def get_task_status_message(video: Video, task_key: str) -> str:
+    """Safely extract task status message with backward compatibility"""
+    if video.video_processing_status is None:
+        return "Unknown status"
+    
+    # New dict format
+    if isinstance(video.video_processing_status, dict):
+        return video.video_processing_status.get(task_key, "Unknown status")
+    
+    # Old string format (backward compatibility during migration)
+    if isinstance(video.video_processing_status, str):
+        return video.video_processing_status.split("--")[0]
+    
+    return "Unknown status"
     
 async def process_video_async(video_database_id: int, video_id: str, new_video_name_ext: str, tier: int, sports_type: str):
     logger.info(f"[Checking encode progress].")
@@ -407,7 +425,14 @@ async def upload_video(
             video_width=video_info.get("video_width"),
             video_height=video_info.get("video_height"),
             video_player_meta=video_info.get("video_player_meta"),
-            video_processing_status="Transcoding started",
+            video_processing_status={
+                "encode_video": "starting",
+                "tracking": "pending",
+                "detection": "pending",
+                "segmentation": "pending",
+                "data_post_processing": "pending",
+                "overall": "Transcoding started"
+            },
             video_data_to_load=video_info.get("video_data_to_load")
         )
         video_create = create_video(
@@ -568,7 +593,7 @@ async def handle_video_progress(video: Video, asset_type: str = "video") -> Prog
         queue_service = get_queue_service()
         
         progress_data = video.video_processing_progress or {
-            "overall": 0, "video": 0, "data": {"tracking": 0, "pose_estimation": 0}, "mask": 0
+            "video": 0, "data": {"tracking": 0, "detection": 0}, "mask": 0
         }
         
         # Find video task in video_data_to_load
@@ -616,8 +641,8 @@ async def handle_video_progress(video: Video, asset_type: str = "video") -> Prog
                 status=status
             )
         
-        elif status == "error":
-            error_message = video.video_processing_status.split("--")[0]
+        elif status == "error": # Error: #101: brief error message -- [error details to hide from user]
+            error_message = get_task_status_message(video, "encode_video").split("--")[0]
             return ProgressPublic(
                 data={"type": asset_type, "message": error_message},
                 status=status
@@ -638,12 +663,12 @@ async def handle_video_progress(video: Video, asset_type: str = "video") -> Prog
         )
 
 async def handle_data_progress(video: Video) -> ProgressPublic:
-    """Handle tracking and pose estimation progress with improved error handling"""
+    """Handle tracking and detection progress with improved error handling"""
     try:
         queue_service = get_queue_service()
         
         progress_data = video.video_processing_progress or {
-            "overall": 0, "video": 0, "data": {"tracking": 0, "pose_estimation": 0}, "mask": 0
+            "video": 0, "data": {"tracking": 0, "detection": 0}, "mask": 0
         }
         
         # Find data task in video_data_to_load
@@ -659,34 +684,49 @@ async def handle_data_progress(video: Video) -> ProgressPublic:
         logger.debug(f"Data task for video {video.game_id} status: {status}")
         
         if status == "pending":
-            # Get queue positions for tracking and segmentation tasks
+            # Get queue positions for tracking and detection tasks
             positions = {}
             
             tracking_task_id = queue_service.get_task_id('tracking', video.game_id)
             if tracking_task_id:
                 positions['tracking'] = queue_service.get_task_position('tracking', tracking_task_id)
             
+            detection_task_id = queue_service.get_task_id('detection', video.game_id)
+            if detection_task_id:
+                positions['detection'] = queue_service.get_task_position('detection', detection_task_id)
+            
+            # Return the minimum position (whichever is ahead in queue)
+            min_position = float('inf')
+            if positions.get('tracking') and positions['tracking'] != "unknown":
+                min_position = min(min_position, positions['tracking'])
+            if positions.get('detection') and positions['detection'] != "unknown":
+                min_position = min(min_position, positions['detection'])
+            
             return ProgressPublic(
                 data={
-                    "position": positions.get('tracking', "unknown"),
+                    "position": min_position if min_position != float('inf') else "unknown",
+                    "tracking_position": positions.get('tracking', "unknown"),
+                    "detection_position": positions.get('detection', "unknown")
                 },
                 status=status
             )
         
-        elif status == "ongoing" or status == "half-finished":
-            # Calculate average progress of tracking and pose estimation
-            tracking_progress = max(0, min(1, progress_data['data']['tracking'] / 100))
-            pose_estimation_progress = max(0, min(1, progress_data['data']['pose_estimation'] / 100))
+        elif status == "ongoing" or status == "merging":
+            # Get tracking and detection progress
+            tracking_progress = max(0, min(1, progress_data['data'].get('tracking', 0) / 100))
+            detection_progress = max(0, min(1, progress_data['data'].get('detection', 0) / 100))
+            
+            # Data progress is average of tracking and detection
+            data_progress = (tracking_progress + detection_progress) / 2
             
             return ProgressPublic(
                 data={
                     'type': 'data',
-                    'progress': (tracking_progress + pose_estimation_progress) / 2,
+                    'progress': data_progress,
                     'tracking_progress': tracking_progress,
-                    'pose_estimation_progress': pose_estimation_progress,
-                    "overall_progress": progress_data['overall']
+                    'detection_progress': detection_progress
                 },
-                status="ongoing"
+                status=status
             )
             
         elif status == "finished":
@@ -695,14 +735,17 @@ async def handle_data_progress(video: Video) -> ProgressPublic:
                     "type": "data", 
                     "progress": 1.0, 
                     "tracking_progress": 1.0,
-                    "pose_estimation_progress": 1.0,
-                    "overall_progress": progress_data['overall']
+                    "detection_progress": 1.0
                 },
                 status=status
             )
         
         elif status == "error":
-            error_message = video.video_processing_status.split("--")[0]
+            # Check both tracking and detection for errors
+            tracking_msg = get_task_status_message(video, "tracking").split("--")[0]
+            detection_msg = get_task_status_message(video, "detection").split("--")[0]
+            # Use the error message from whichever task has an error
+            error_message = tracking_msg if "error" in tracking_msg else detection_msg
             return ProgressPublic(
                 data={"message": error_message},
                 status=status
@@ -728,7 +771,7 @@ async def handle_mask_progress(video: Video) -> ProgressPublic:
         queue_service = get_queue_service()
         
         progress_data = video.video_processing_progress or {
-            "overall": 0, "video": 0, "data": {"tracking": 0, "pose_estimation": 0}, "mask": 0
+            "video": 0, "data": {"tracking": 0, "detection": 0}, "mask": 0
         }
         
         # Find mask task in video_data_to_load
@@ -762,8 +805,7 @@ async def handle_mask_progress(video: Video) -> ProgressPublic:
             return ProgressPublic(
                 data={
                     'type': 'mask',
-                    'progress': max(0, min(1, progress_data['mask'] / 100)),
-                    "overall_progress": progress_data['overall']
+                    'progress': max(0, min(1, progress_data['mask'] / 100))
                 },
                 status=status
             )
@@ -772,14 +814,13 @@ async def handle_mask_progress(video: Video) -> ProgressPublic:
             return ProgressPublic(
                 data={
                     "type": "mask", 
-                    "progress": 1.0, 
-                    "overall_progress": progress_data['overall']
+                    "progress": 1.0
                 },
                 status=status
             )
         
         elif status == "error":
-            error_message = video.video_processing_status.split("--")[0]
+            error_message = get_task_status_message(video, "segmentation").split("--")[0]
             return ProgressPublic(
                 data={"message": error_message},
                 status=status
