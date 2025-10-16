@@ -743,7 +743,12 @@ async def handle_data_progress(video: Video) -> ProgressPublic:
             tracking_msg = get_task_status_message(video, "tracking").split("--")[0]
             detection_msg = get_task_status_message(video, "detection").split("--")[0]
             # Use the error message from whichever task has an error
-            error_message = tracking_msg if "error" in tracking_msg else detection_msg
+            if "Error" in tracking_msg:
+                error_message = tracking_msg
+            elif "Error" in detection_msg:
+                error_message = detection_msg
+            else:
+                error_message = "Error #500: AI processing error"
             return ProgressPublic(
                 data={"message": error_message},
                 status=status
