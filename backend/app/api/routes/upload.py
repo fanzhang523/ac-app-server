@@ -28,13 +28,11 @@ from app import crud
 router = APIRouter()
     
 # ip addr show docker0  
-ENVIRONMENT = settings.ENVIRONMENT
+# ENVIRONMENT = settings.ENVIRONMENT
 ORCHESTRATOR_APP_URL = settings.ORCHESTRATOR_APP_URL
 # ORCHESTRATOR_APP_URL = "http://172.17.0.1:5000" if ENVIRONMENT == "local" else settings.ORCHESTRATOR_APP_URL
 # BLOB_CONTAINER = "video-data-dev" if ENVIRONMENT in ("local", "staging") else "video-data"
 BLOB_CONTAINER = settings.AZURE_STORAGE_CONTAINER_NAME
-
-print(f"ORCHESTRATOR_APP_URL: {ORCHESTRATOR_APP_URL}")
 
 class VideoClip(BaseModel):
     start_time: float
