@@ -21,6 +21,7 @@ class TaskStatus(str, Enum):
     FINISHED = "finished"
     FAILED = "failed"
     ERROR = "error"
+    SKIPPED = "skipped"
 
 class TaskType(str, Enum):
     ENCODE_VIDEO = "encode_video"
@@ -205,15 +206,37 @@ class ProgressHandler:
         
         return current_status
     
-    def _is_processing_complete(self, progress: Dict) -> bool:
-        """Check if all processing components are complete"""
-        return all([
-            progress['video'] >= 100,
-            progress['data'].get('tracking', 0) >= 100,
-            progress['data'].get('detection', 0) >= 100,
-            progress['data'].get('post_processing', 0) >= 100,
-            progress['mask'] >= 100
-        ])
+    def _is_processing_complete(self, video_data_to_load: List, progress: Dict, status_dict: Dict[str, str]) -> bool:
+        """Check if all required processing components are complete or skipped"""
+        # Check if a task is complete or skipped
+        def is_task_done(task_name: str) -> bool:
+            return status_dict.get(task_name) in [TaskStatus.FINISHED, TaskStatus.SKIPPED]
+        
+        # Check video encoding (always required)
+        if not is_task_done("encode_video"):
+            return False
+        
+        # Check data tasks (tracking, detection, post_processing)
+        data_task = next((task for task in video_data_to_load if task['type'] == 'data'), None)
+        if data_task:
+            if data_task['status'] == 'skipped':
+                # Data processing is skipped, no need to check
+                pass
+            elif data_task['status'] != TaskStatus.FINISHED:
+                # Data processing is required but not finished
+                return False
+        
+        # Check mask/segmentation
+        mask_task = next((task for task in video_data_to_load if task['type'] == 'mask'), None)
+        if mask_task:
+            if mask_task['status'] == 'skipped':
+                # Mask processing is skipped, no need to check
+                pass
+            elif mask_task['status'] != TaskStatus.FINISHED:
+                # Mask processing is required but not finished
+                return False
+        
+        return True
     
     async def update_database_status(self, session: SessionDep, current_user: CurrentUser, 
                                    video_id: str, task_type: str, progress: float, 
@@ -262,10 +285,23 @@ class ProgressHandler:
                 status_dict[task_type] = status
             
             # Update overall status based on completion
-            if self._is_processing_complete(current_progress):
-                status_dict["overall"] = "All completed"
-                video.video_upload_comp_dt = datetime.now()
-                logger.info(f"Video {video_id} processing completed")
+            if self._is_processing_complete(video.video_data_to_load, current_progress, status_dict):
+                # Check if any tasks were skipped
+                has_skipped_tasks = any(
+                    task['status'] == 'skipped' 
+                    for task in video.video_data_to_load 
+                    if task['type'] in ['data', 'mask']
+                )
+                
+                if has_skipped_tasks:
+                    status_dict["overall"] = "Transcoding completed (AI processing skipped)"
+                else:
+                    status_dict["overall"] = "All completed"
+                
+                # Set completion timestamp if not already set
+                if not video.video_upload_comp_dt:
+                    video.video_upload_comp_dt = datetime.now()
+                    logger.info(f"Video {video_id} processing completed")
             elif any("Error" in v for v in status_dict.values() if v != status_dict.get("overall")):
                 # If any task has an error, mark overall as error
                 status_dict["overall"] = "Error in processing"

@@ -395,6 +395,8 @@ async def upload_video(
             
         # Prepare video_data_to_load for skip_processing mode
         video_data_to_load = None
+        video_processing_status_dict = None
+        
         if skip_processing:
             video_data_to_load = [
                 {"type": "video", "required": True, "status": ProcessingStatus.PENDING.value},
@@ -405,6 +407,26 @@ async def upload_video(
                 {"type": "mask", "required": False, "status": ProcessingStatus.SKIPPED.value}
             ]
             video_info["video_data_to_load"] = video_data_to_load
+            
+            # Set appropriate status when AI processing is skipped
+            video_processing_status_dict = {
+                "encode_video": "starting",
+                "tracking": "skipped",
+                "detection": "skipped",
+                "segmentation": "skipped",
+                "data_post_processing": "skipped",
+                "overall": "Transcoding started (AI processing skipped)"
+            }
+        else:
+            # Default status for full processing
+            video_processing_status_dict = {
+                "encode_video": "starting",
+                "tracking": "pending",
+                "detection": "pending",
+                "segmentation": "pending",
+                "data_post_processing": "pending",
+                "overall": "Transcoding started"
+            }
         
         # Create video in database with all information including pre-check metadata
         video_in = VideoCreate(
@@ -423,14 +445,7 @@ async def upload_video(
             video_width=video_info.get("video_width"),
             video_height=video_info.get("video_height"),
             video_player_meta=video_info.get("video_player_meta"),
-            video_processing_status={
-                "encode_video": "starting",
-                "tracking": "pending",
-                "detection": "pending",
-                "segmentation": "pending",
-                "data_post_processing": "pending",
-                "overall": "Transcoding started"
-            },
+            video_processing_status=video_processing_status_dict,
             video_data_to_load=video_info.get("video_data_to_load")
         )
         video_create = create_video(
