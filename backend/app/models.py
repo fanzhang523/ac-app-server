@@ -3,8 +3,8 @@ from sqlmodel import Field, SQLModel, Relationship, Column
 from pydantic import EmailStr
 from datetime import datetime, time
 from typing import Any, Dict, List, Optional
-from sqlalchemy import JSON
-from uuid import uuid4
+from sqlalchemy import JSON, text
+from uuid import uuid4, UUID
 
 # =============================================================================
 # Reusable Fields
@@ -151,6 +151,7 @@ class TeamPublic(TeamBase):
 class UserPublic(UserBase):
     id: int
     is_survey_completed: bool = False
+    interested_product_id: UUID | None = None
 
 class UsersPublic(SQLModel):
     data: list[UserPublic]
@@ -606,3 +607,56 @@ class PublishedExportPublic(PublishedExportBase):
 class PublishedExportsPublic(SQLModel):
     data: list[PublishedExportPublic]
     count: int
+
+
+# =============================================================================
+# Product Models
+# =============================================================================
+class ProductBase(SQLModel):
+    stripe_product_id: str | None = Field(default=None, max_length=255, description="Stripe product ID")
+    stripe_price_id: str | None = Field(default=None, max_length=255, unique=True, description="Stripe price ID")
+    name: str = Field(max_length=255, unique=True, description="Product name")
+    price_per_billing: float | None = Field(default=None, description="Price per billing cycle")
+    billing_frequency: str | None = Field(default=None, max_length=50, description="Billing frequency (monthly, yearly, etc.)")
+    features: Dict[str, Any] | None = Field(default=None, sa_column=Column(JSON), description="Product features and limits")
+
+class ProductCreate(ProductBase):
+    pass
+
+class ProductUpdate(SQLModel):
+    stripe_product_id: str | None = Field(default=None, max_length=255)
+    stripe_price_id: str | None = Field(default=None, max_length=255, unique=True)
+    name: str | None = Field(default=None, max_length=255, unique=True)
+    price_per_billing: float | None = Field(default=None)
+    billing_frequency: str | None = Field(default=None, max_length=50)
+    features: Dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
+
+class Product(ProductBase, table=True):
+    id: UUID | None = Field(default=None, primary_key=True, description="UUID primary key")
+
+class ProductPublic(ProductBase):
+    id: UUID
+
+class ProductsPublic(SQLModel):
+    data: list[ProductPublic]
+    count: int
+
+# =============================================================================
+# Product Interest Models
+# =============================================================================
+class ProductInterestBase(SQLModel):
+    user_id: int = Field(foreign_key="user.id", description="User who showed interest")
+    product_id: UUID = Field(foreign_key="product.id", description="Product of interest")
+    interested_at: datetime = Field(default_factory=datetime.now, description="When interest was recorded")
+
+class ProductInterestCreate(SQLModel):
+    product_id: UUID = Field(description="Product ID user is interested in")
+    cancel_url: str = Field(max_length=500, description="URL to redirect on cancel")
+    success_url: str = Field(max_length=500, description="URL to redirect on success")
+
+class ProductInterest(ProductInterestBase, table=True):
+    __tablename__ = "product_interest"
+    id: UUID | None = Field(default=None, primary_key=True, sa_column_kwargs={"server_default": text("gen_random_uuid()")}, description="UUID primary key")
+
+class ProductInterestPublic(ProductInterestBase):
+    id: UUID
