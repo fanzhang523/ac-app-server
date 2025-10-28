@@ -82,21 +82,6 @@ def create_new_user_from_email(target_user_email: str, session: SessionDep) -> C
             )
     
     return target_user
-
-def get_task_status_message(video: Video, task_key: str) -> str:
-    """Safely extract task status message with backward compatibility"""
-    if video.video_processing_status is None:
-        return "Unknown status"
-    
-    # New dict format
-    if isinstance(video.video_processing_status, dict):
-        return video.video_processing_status.get(task_key, "Unknown status")
-    
-    # Old string format (backward compatibility during migration)
-    if isinstance(video.video_processing_status, str):
-        return video.video_processing_status.split("--")[0]
-    
-    return "Unknown status"
     
 async def process_video_async(video_database_id: int, video_id: str, new_video_name_ext: str, tier: int, sports_type: str):
     logger.info(f"[Checking encode progress].")
@@ -533,397 +518,192 @@ async def upload_audio(
 
     return UploadPublic(data=[audio_dict], status="success")
 
-    
-@router.get("/videos/{id}/progress")
-async def get_progress(
+
+@router.post("/videos/{id}/process", response_model=UploadPublic)
+def apply_processing_to_video(
+    id: int,
+    *,
     session: SessionDep,
     current_user: CurrentUser,
-    id: int,
-    type: str
-) -> ProgressPublic:
-    """Get progress information for a video with improved error handling"""
+) -> Any:
+    """
+    Apply AI processing to a video that was previously uploaded with skip_processing=True.
+    This endpoint will:
+    1. Update video status from skipped to pending for data and mask tasks
+    2. Submit the processing task to the orchestrator
+    """
+    
+    # Fetch the video by game_id
+    statement = select(Video).where(Video.id == id)
+    video = session.exec(statement).first()
+    
+    if not video:
+        logger.error(f"[Error: Video not found - {id}]")
+        raise HTTPException(
+            status_code=404, 
+            detail={
+                "status": "error",
+                "data": {"message": f"Video not found"}
+            }
+        )
+    
+    # Check if the video belongs to the current user (unless superuser)
+    if not current_user.is_superuser and video.user_id != current_user.id:
+        logger.error(f"[Error: Unauthorized access to video {id}]")
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "status": "error",
+                "data": {"message": "Not authorized to process this video"}
+            }
+        )
+    
+    # Check if video_data_to_load exists
+    if not video.video_data_to_load:
+        logger.error(f"[Error: Video data to load not found for {id}]")
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "status": "error",
+                "data": {"message": "Video processing configuration not found"}
+            }
+        )
+    
+    # Check if data and mask tasks were skipped (indicating this was uploaded with skip_processing)
+    data_and_mask_tasks_skipped = all(
+        task['status'] == ProcessingStatus.SKIPPED.value 
+        for task in video.video_data_to_load 
+        if task['type'] in ['data', 'mask']
+    )
+    
+    if not data_and_mask_tasks_skipped:
+        logger.error(f"[Error: No data and mask tasks skipped found for video {id}]")
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "status": "error",
+                "data": {"message": "This video does not have skipped processing tasks"}
+            }
+        )
+    
+    # Check if encoding is complete (required before AI processing)
+    video_task = next((task for task in video.video_data_to_load if task['type'] == 'video'), None)
+    if not video_task or video_task['status'] != ProcessingStatus.FINISHED.value:
+        logger.error(f"[Error: Video encoding not complete for {id}]")
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "status": "error",
+                "data": {"message": "Video encoding must be complete before applying AI processing"}
+            }
+        )
+    
+    # Update video_data_to_load: change SKIPPED to PENDING for data and mask
+    updated_data_to_load = []
+    for task in video.video_data_to_load:
+        task_copy = task.copy()
+        if task['type'] in ['data', 'mask'] and task['status'] == ProcessingStatus.SKIPPED.value:
+            task_copy['status'] = ProcessingStatus.PENDING.value
+        updated_data_to_load.append(task_copy)
+    
+    # Update video_processing_status: change skipped to pending
+    status_dict = video.video_processing_status
+    if isinstance(status_dict, dict):
+        if status_dict.get('tracking') == 'skipped':
+            status_dict['tracking'] = 'pending'
+        if status_dict.get('detection') == 'skipped':
+            status_dict['detection'] = 'pending'
+        if status_dict.get('segmentation') == 'skipped':
+            status_dict['segmentation'] = 'pending'
+        if status_dict.get('data_post_processing') == 'skipped':
+            status_dict['data_post_processing'] = 'pending'
+        status_dict['overall'] = 'AI Processing started'
+    
+    # Update video in database
+    video_update = VideoUpdate(
+        video_data_to_load=updated_data_to_load,
+        video_processing_status=status_dict
+    )
+    update_video(
+        session=session,
+        current_user=current_user,
+        id=video.id,
+        video_in=video_update
+    )
+    
+    # Refresh the video object to get the latest data from database
+    session.refresh(video)
+    
+    logger.info(f"[Updated video {id} to enable AI processing]")
+    
+    # Get required information for orchestrator submission
+    sports_type = video.video_type or 'basketball'  # Default to basketball if not set
+    user_tier = current_user.tier or 1
+    video_name_ext = f"{video.game_id}.{video.video_name_extension}"
+    
+    # Set player limit based on sports type
+    player_limit = {
+        'basketball': 10,
+        'soccer': 22,
+        'volleyball': 12,
+        'lacrosse': 20,
+    }
+    
+    # Submit processing task to orchestrator
+    processing_task_data = {
+        "video_id": video.game_id,
+        "video_name_ext": video_name_ext,
+        "player_limit": player_limit.get(sports_type, 10),
+        "priority": user_tier,
+        "blob_container": BLOB_CONTAINER
+    }
+    
+    headers = {'Content-Type': 'application/json'}
+    
     try:
-        # Validate progress type
-        valid_types = ["video", "data", "mask", "sprite", "webvtt", "thumbnail"]
-        if type not in valid_types:
-            logger.warning(f"Invalid progress type '{type}' requested for video {id}")
+        submit_task_response = requests.post(
+            f'{ORCHESTRATOR_APP_URL}/submit_task',
+            data=json.dumps(processing_task_data),
+            headers=headers,
+            timeout=10
+        )
+        
+        if submit_task_response.status_code != 200:
+            logger.error(f"[Error: Failed to submit processing task for {id}]")
             raise HTTPException(
-                status_code=400,
+                status_code=500,
                 detail={
-                    "status": "error", 
-                    "data": {
-                        "message": f"Invalid progress type: {type}. Valid types: {', '.join(valid_types)}"
-                    }
+                    "status": "error",
+                    "data": {"message": "Failed to submit processing task to server"}
                 }
             )
         
-        # Get the video using the video_id
-        try:
-            video = session.exec(select(Video).where(Video.id == id)).one()
-        except Exception as e:
-            logger.error(f"Video {id} not found: {str(e)}")
-            raise HTTPException(
-                status_code=404,
-                detail={"status": "error", "data": {"message": "Video not found"}}
-            )
+        logger.info(f"[Successfully submitted AI processing task for {id}]")
         
-        # Check if user has access to this video
-        if video.user_id != current_user.id and not current_user.is_superuser:
-            logger.warning(f"User {current_user.id} attempted to access video {id} owned by {video.user_id}")
-            raise HTTPException(
-                status_code=403,
-                detail={"status": "error", "data": {"message": "Access denied"}}
-            )
+        # Construct video info response matching upload API format
+        video_info = {
+            "id": video.id,
+            "game_id": video.game_id,
+            "video_start_frame": video.video_start_frame,
+            "video_max_frame": video.video_max_frame,
+            "video_fps": video.video_fps,
+            "video_duration": video.video_duration,
+            "video_width": video.video_width,
+            "video_height": video.video_height,
+            "video_player_meta": video.video_player_meta,
+            "video_data_to_load": video.video_data_to_load,
+            "video_processing_status": video.video_processing_status
+        }
         
-        logger.debug(f"Getting {type} progress for video {id} (game_id: {video.game_id})")
+        return UploadPublic(data=[video_info], status="success")
         
-        # Route to appropriate handler
-        if type == "video":
-            return await handle_video_progress(video)
-        elif type == "data":
-            return await handle_data_progress(video)
-        elif type == "mask":
-            return await handle_mask_progress(video)
-        elif type == "sprite":
-            return await handle_video_progress(video, asset_type="sprite")
-        elif type == "webvtt":
-            return await handle_video_progress(video, asset_type="webvtt")
-        elif type == "thumbnail":
-            return await handle_video_progress(video, asset_type="thumbnail")
-    except HTTPException:
-        # Re-raise HTTP exceptions as-is
-        raise
-    except Exception as e:
-        logger.error(f"Unexpected error getting progress for video {id}, type {type}: {str(e)}")
+    except requests.exceptions.RequestException as e:
+        logger.error(f"[Error: Failed to connect to server for {id}: {str(e)}]")
         raise HTTPException(
             status_code=500,
-            detail={"status": "error", "data": {"message": "Internal server error"}}
+            detail={
+                "status": "error",
+                "data": {"message": f"Failed to connect to server: {str(e)}"}
+            }
         )
-
-async def handle_video_progress(video: Video, asset_type: str = "video") -> ProgressPublic:
-    """Handle video encoding progress with improved error handling"""
-    try:
-        queue_service = get_queue_service()
-        
-        progress_data = video.video_processing_progress or {
-            "video": 0, "data": {"tracking": 0, "detection": 0}, "mask": 0
-        }
-        
-        # Find video task in video_data_to_load
-        video_task = next((task for task in video.video_data_to_load if task['type'] == 'video'), None)
-        if not video_task:
-            logger.warning(f"Video task not found for video {video.game_id}")
-            return ProgressPublic(
-                data={"message": "Video task configuration not found"},
-                status="error"
-            )
-
-        status = video_task.get('status', 'pending')
-        logger.debug(f"Video {video.game_id} status: {status}")
-        
-        if status == "pending":
-            # Get queue position for encode_video task
-            encode_task_id = queue_service.get_task_id('encode_video', video.game_id)
-            
-            if encode_task_id:
-                position = queue_service.get_task_position('encode_video', encode_task_id)
-                logger.debug(f"Video {video.game_id} queue position: {position}")
-                return ProgressPublic(
-                    data={"position": position if position != float('inf') else "unknown"},
-                    status=status
-                )
-            else:
-                logger.warning(f"No encode task ID found for video {video.game_id}")
-                return ProgressPublic(
-                    data={"position": "unknown", "message": "Task not found in queue"},
-                    status=status
-                )
-        
-        elif status == "ongoing":
-            return ProgressPublic(
-                data={
-                    "type": asset_type,
-                    "progress": max(0, min(1, progress_data['video'] / 100))
-                },
-                status=status
-            )
-            
-        elif status == "finished":
-            return ProgressPublic(
-                data={"type": asset_type, "progress": 1.0},
-                status=status
-            )
-        
-        elif status == "error": # Error: #101: brief error message -- [error details to hide from user]
-            error_message = get_task_status_message(video, "encode_video").split("--")[0]
-            return ProgressPublic(
-                data={"type": asset_type, "message": error_message},
-                status=status
-            )
-        
-        else:
-            logger.warning(f"Unknown status '{status}' for video {video.game_id}")
-            return ProgressPublic(
-                data={"message": f"Unknown status: {status}"},
-                status="error"
-            )
-            
-    except Exception as e:
-        logger.error(f"Error in handle_video_progress for video {video.game_id}: {e}")
-        return ProgressPublic(
-            data={"message": "Internal error getting video progress"},
-            status="error"
-        )
-
-async def handle_data_progress(video: Video) -> ProgressPublic:
-    """Handle tracking and detection progress with improved error handling"""
-    try:
-        queue_service = get_queue_service()
-        
-        progress_data = video.video_processing_progress or {
-            "video": 0, "data": {"tracking": 0, "detection": 0}, "mask": 0
-        }
-        
-        # Find data task in video_data_to_load
-        data_task = next((task for task in video.video_data_to_load if task['type'] == 'data'), None)
-        if not data_task:
-            logger.warning(f"Data task not found for video {video.game_id}")
-            return ProgressPublic(
-                data={"message": "Data task configuration not found"},
-                status="error"
-            )
-
-        status = data_task.get('status', 'pending')
-        logger.debug(f"Data task for video {video.game_id} status: {status}")
-        
-        if status == "pending":
-            # Get queue positions for tracking and detection tasks
-            positions = {}
-            
-            tracking_task_id = queue_service.get_task_id('tracking', video.game_id)
-            if tracking_task_id:
-                positions['tracking'] = queue_service.get_task_position('tracking', tracking_task_id)
-            
-            detection_task_id = queue_service.get_task_id('detection', video.game_id)
-            if detection_task_id:
-                positions['detection'] = queue_service.get_task_position('detection', detection_task_id)
-            
-            # Return the minimum position (whichever is ahead in queue)
-            min_position = float('inf')
-            if positions.get('tracking') and positions['tracking'] != "unknown":
-                min_position = min(min_position, positions['tracking'])
-            if positions.get('detection') and positions['detection'] != "unknown":
-                min_position = min(min_position, positions['detection'])
-            
-            return ProgressPublic(
-                data={
-                    "position": min_position if min_position != float('inf') else "unknown",
-                    "tracking_position": positions.get('tracking', "unknown"),
-                    "detection_position": positions.get('detection', "unknown")
-                },
-                status=status
-            )
-        
-        elif status == "ongoing" or status == "merging":
-            # Get tracking and detection progress
-            tracking_progress = max(0, min(1, progress_data['data'].get('tracking', 0) / 100))
-            detection_progress = max(0, min(1, progress_data['data'].get('detection', 0) / 100))
-            
-            # Data progress is average of tracking and detection
-            data_progress = (tracking_progress + detection_progress) / 2
-            
-            return ProgressPublic(
-                data={
-                    'type': 'data',
-                    'progress': data_progress,
-                    'tracking_progress': tracking_progress,
-                    'detection_progress': detection_progress
-                },
-                status=status
-            )
-            
-        elif status == "finished":
-            return ProgressPublic(
-                data={
-                    "type": "data", 
-                    "progress": 1.0, 
-                    "tracking_progress": 1.0,
-                    "detection_progress": 1.0
-                },
-                status=status
-            )
-        
-        elif status == "error":
-            # Check both tracking and detection for errors
-            tracking_msg = get_task_status_message(video, "tracking").split("--")[0]
-            detection_msg = get_task_status_message(video, "detection").split("--")[0]
-            # Use the error message from whichever task has an error
-            if "Error" in tracking_msg:
-                error_message = tracking_msg
-            elif "Error" in detection_msg:
-                error_message = detection_msg
-            else:
-                error_message = "Error #500: AI processing error"
-            return ProgressPublic(
-                data={"message": error_message},
-                status=status
-            )
-        
-        else:
-            logger.warning(f"Unknown status '{status}' for data task of video {video.game_id}")
-            return ProgressPublic(
-                data={"message": f"Unknown status: {status}"},
-                status="error"
-            )
-            
-    except Exception as e:
-        logger.error(f"Error in handle_data_progress for video {video.game_id}: {e}")
-        return ProgressPublic(
-            data={"message": "Internal error getting data progress"},
-            status="error"
-        )
-
-async def handle_mask_progress(video: Video) -> ProgressPublic:
-    """Handle segmentation progress with improved error handling"""
-    try:
-        queue_service = get_queue_service()
-        
-        progress_data = video.video_processing_progress or {
-            "video": 0, "data": {"tracking": 0, "detection": 0}, "mask": 0
-        }
-        
-        # Find mask task in video_data_to_load
-        mask_task = next((task for task in video.video_data_to_load if task['type'] == 'mask'), None)
-        if not mask_task:
-            logger.warning(f"Mask task not found for video {video.game_id}")
-            return ProgressPublic(
-                data={"message": "Mask task configuration not found"},
-                status="error"
-            )
-
-        status = mask_task.get('status', 'pending')
-        logger.debug(f"Mask task for video {video.game_id} status: {status}")
-        
-        if status == "pending":
-            # Get queue positions
-            positions = {}
-            
-            segmentation_task_id = queue_service.get_task_id('segmentation', video.game_id)
-            if segmentation_task_id:
-                positions['segmentation'] = queue_service.get_task_position('segmentation', segmentation_task_id)
-            
-            return ProgressPublic(
-                data={
-                    "position": positions.get('segmentation', "unknown"),
-                },
-                status=status
-            )
-        
-        elif status == "ongoing":
-            return ProgressPublic(
-                data={
-                    'type': 'mask',
-                    'progress': max(0, min(1, progress_data['mask'] / 100))
-                },
-                status=status
-            )
-            
-        elif status == "finished":
-            return ProgressPublic(
-                data={
-                    "type": "mask", 
-                    "progress": 1.0
-                },
-                status=status
-            )
-        
-        elif status == "error":
-            error_message = get_task_status_message(video, "segmentation").split("--")[0]
-            return ProgressPublic(
-                data={"message": error_message},
-                status=status
-            )
-        
-        else:
-            logger.warning(f"Unknown status '{status}' for mask task of video {video.game_id}")
-            return ProgressPublic(
-                data={"message": f"Unknown status: {status}"},
-                status="error"
-            )
-            
-    except Exception as e:
-        logger.error(f"Error in handle_mask_progress for video {video.game_id}: {e}")
-        return ProgressPublic(
-            data={"message": "Internal error getting mask progress"},
-            status="error"
-        )
-
-@router.get("/admin/queue-stats")
-async def get_queue_stats(
-    current_user: CurrentUser
-) -> dict:
-    """Get comprehensive queue statistics for monitoring (admin only)"""
-    try:
-        # Check if user is superuser
-        if not current_user.is_superuser:
-            raise HTTPException(
-                status_code=403,
-                detail={"status": "error", "data": {"message": "Admin access required"}}
-            )
-        
-        queue_service = get_queue_service()
-        stats = queue_service.get_queue_stats()
-        
-        return {
-            "status": "success",
-            "data": stats
-        }
-        
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error getting queue stats: {str(e)}")
-        raise HTTPException(
-            status_code=500,
-            detail={"status": "error", "data": {"message": "Internal server error"}}
-        )
-
-@router.post("/admin/queue-reset")
-async def reset_queue(
-    current_user: CurrentUser,
-    queue_name: Optional[str] = None
-) -> dict:
-    """Reset specific queue or all queues (admin only)"""
-    try:
-        # Check if user is superuser
-        if not current_user.is_superuser:
-            raise HTTPException(
-                status_code=403,
-                detail={"status": "error", "data": {"message": "Admin access required"}}
-            )
-        
-        queue_service = get_queue_service()
-        success = queue_service.reset_queue(queue_name)
-        
-        if success:
-            message = f"Successfully reset {queue_name if queue_name else 'all queues'}"
-            logger.info(f"Admin {current_user.email} reset queues: {queue_name or 'all'}")
-        else:
-            message = f"Failed to reset {queue_name if queue_name else 'some queues'}"
-            logger.warning(f"Failed queue reset by admin {current_user.email}: {queue_name or 'all'}")
-        
-        return {
-            "status": "success" if success else "partial",
-            "data": {"message": message}
-        }
-        
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"Error resetting queue: {str(e)}")
-        raise HTTPException(
-            status_code=500,
-            detail={"status": "error", "data": {"message": "Internal server error"}}
-        )
-
 
