@@ -53,7 +53,7 @@ def test_token(current_user: CurrentUser) -> Any:
     return current_user
 
 
-@router.get("/check-email/{email}")
+@router.post("/check-email/{email}")
 def check_email_exists(email: str, session: SessionDep) -> dict[str, bool]:
     """
     Check if an email exists in the system.
