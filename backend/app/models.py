@@ -36,6 +36,20 @@ class ProjectRatio(str, Enum):
     RATIO_4_3 = "4_3"
     RATIO_3_4 = "3_4"
 
+class VideoType(str, Enum):
+    SOURCE = "source"
+    BASKETBALL = "basketball"
+    SOCCER = "soccer"
+    VOLLEYBALL = "volleyball"
+    TENNIS = "tennis"
+    LACROSSE = "lacrosse"
+    OTHERS = "others"
+
+class CollectionType(str, Enum):
+    SOURCE_VIDEOS = "source_videos"
+    CLIPS = "clips"
+    CUSTOM = "custom"
+
 # =============================================================================
 # Authentication Models
 # =============================================================================
@@ -135,6 +149,7 @@ class User(UserBase, table=True):
     support: list["Support"] = Relationship(back_populates="user")
     export: list["Export"] = Relationship(back_populates="user")
     published_exports: List["PublishedExport"] = Relationship(back_populates="user")
+    collections: list["Collection"] = Relationship(back_populates="user")
 
 
 class TeamBase(SQLModel):
@@ -210,6 +225,54 @@ class TeamMemberPublic(SQLModel):
     joined_at: datetime
     user_email: str
     user_full_name: str | None
+
+# =============================================================================
+# Collection Models
+# =============================================================================
+class CollectionBase(SQLModel):
+    name: str = Field(max_length=255, description="Collection name")
+    description: str | None = Field(default=None, max_length=500)
+    collection_type: CollectionType = Field(default=CollectionType.CUSTOM, description="Type of collection")
+    parent_id: int | None = Field(default=None, description="Parent collection ID for nested collections")
+    created_at: datetime = Field(default_factory=datetime.now)
+
+class CollectionCreate(CollectionBase):
+    pass
+
+class CollectionUpdate(SQLModel):
+    name: str | None = Field(default=None, max_length=255)
+    description: str | None = Field(default=None, max_length=500)
+    collection_type: CollectionType | None = Field(default=None)
+    parent_id: int | None = Field(default=None)
+
+class Collection(CollectionBase, table=True):
+    id: int | None = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.id", nullable=False)
+    parent_id: int | None = Field(default=None, foreign_key="collection.id", nullable=True)
+    
+    # Relationships
+    user: User | None = Relationship(back_populates="collections")
+    videos: List["Video"] = Relationship(back_populates="collection")
+    
+    # Self-referential for nested collections
+    parent: Optional["Collection"] = Relationship(
+        back_populates="children",
+        sa_relationship_kwargs={
+            "remote_side": "Collection.id",
+            "foreign_keys": "Collection.parent_id"
+        }
+    )
+    children: List["Collection"] = Relationship(back_populates="parent")
+
+class CollectionPublic(CollectionBase):
+    id: int
+    user_id: int
+    video_count: int = 0
+    children: List["CollectionPublic"] = []
+
+class CollectionsPublic(SQLModel):
+    data: list[CollectionPublic]
+    count: int
 
 # =============================================================================
 # Project Models
@@ -325,8 +388,10 @@ class VideoBase(ItemBase):
         default=None,
         sa_column=Column(JSON)
     )
-    video_type: str | None = Field(default=None)
+    video_type: VideoType = Field(default=VideoType.SOURCE, description="Type of video: source or clip")
     is_public: bool = Field(default=False)
+    collection_id: int | None = Field(default=None, description="Collection this video belongs to")
+    parent_video_id: int | None = Field(default=None, description="Parent video ID if this is a clip")
 
 class VideoCreate(VideoBase):
     project_id: str | None = Field(default=None)
@@ -338,9 +403,24 @@ class VideoUpdate(VideoBase):
 class Video(VideoBase, table=True):
     id: int | None = Field(default=None, primary_key=True)
     user_id: int | None = Field(default=None, foreign_key="user.id", nullable=True)
+    collection_id: int | None = Field(default=None, foreign_key="collection.id", nullable=True)
+    parent_video_id: int | None = Field(default=None, foreign_key="video.id", nullable=True)
+    
+    # Relationships
     user: User | None = Relationship(back_populates="videos")
+    collection: Collection | None = Relationship(back_populates="videos")
     projects: List[Project] = Relationship(back_populates="videos", link_model=ProjectVideoAssociation)
     tags: List[Tag] | None = Relationship(back_populates="videos", link_model=VideoTagAssociation)
+    
+    # Self-referential for clips derived from source videos
+    parent_video: Optional["Video"] = Relationship(
+        back_populates="clips",
+        sa_relationship_kwargs={
+            "remote_side": "Video.id",
+            "foreign_keys": "Video.parent_video_id"
+        }
+    )
+    clips: List["Video"] = Relationship(back_populates="parent_video")
 
 class VideoPublic(VideoBase):
     id: int
