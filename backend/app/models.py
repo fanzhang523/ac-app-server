@@ -336,7 +336,6 @@ class VideoBase(ItemBase):
     )
     video_type: VideoType = Field(default=VideoType.SOURCE, description="Type of video: source or clip")
     is_public: bool = Field(default=False)
-    parent_video_id: int | None = Field(default=None, description="Parent video ID if this is a clip")
 
 class VideoCreate(VideoBase):
     project_id: str | None = Field(default=None)
@@ -348,22 +347,12 @@ class VideoUpdate(VideoBase):
 class Video(VideoBase, table=True):
     id: int | None = Field(default=None, primary_key=True)
     user_id: int | None = Field(default=None, foreign_key="user.id", nullable=True)
-    parent_video_id: int | None = Field(default=None, foreign_key="video.id", nullable=True)
     
     # Relationships
     user: User | None = Relationship(back_populates="videos")
     projects: List[Project] = Relationship(back_populates="videos", link_model=ProjectVideoAssociation)
     tags: List[Tag] | None = Relationship(back_populates="videos", link_model=VideoTagAssociation)
     
-    # Self-referential for clips derived from source videos
-    parent_video: Optional["Video"] = Relationship(
-        back_populates="clips",
-        sa_relationship_kwargs={
-            "remote_side": "Video.id",
-            "foreign_keys": "Video.parent_video_id"
-        }
-    )
-    clips: List["Video"] = Relationship(back_populates="parent_video")
 
 class VideoPublic(VideoBase):
     id: int
