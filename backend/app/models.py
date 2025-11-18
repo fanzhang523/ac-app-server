@@ -3,7 +3,7 @@ from sqlmodel import Field, SQLModel, Relationship, Column
 from pydantic import EmailStr
 from datetime import datetime, time
 from typing import Any, Dict, List, Optional
-from sqlalchemy import JSON, text
+from sqlalchemy import JSON, text, Index, UniqueConstraint
 from uuid import uuid4, UUID
 
 # =============================================================================
@@ -36,7 +36,7 @@ class ProjectRatio(str, Enum):
     RATIO_4_3 = "4_3"
     RATIO_3_4 = "3_4"
 
-class VideoType(str, Enum):
+class SportType(str, Enum):
     SOURCE = "source"
     BASKETBALL = "basketball"
     SOCCER = "soccer"
@@ -44,6 +44,19 @@ class VideoType(str, Enum):
     TENNIS = "tennis"
     LACROSSE = "lacrosse"
     OTHERS = "others"
+
+class VideoType(str, Enum):
+    SOURCE = "source"
+    CLIP = "clip"
+
+class FolderType(str, Enum):
+    ROOT = "root"
+    CUSTOM = "custom"
+    SYSTEM = "system"
+
+class FolderCategory(str, Enum):
+    SOURCE = "source"
+    CLIP = "clip"
 
 # =============================================================================
 # Authentication Models
@@ -144,6 +157,7 @@ class User(UserBase, table=True):
     support: list["Support"] = Relationship(back_populates="user")
     export: list["Export"] = Relationship(back_populates="user")
     published_exports: List["PublishedExport"] = Relationship(back_populates="user")
+    folders: list["Folder"] = Relationship(back_populates="user")
 
 
 class TeamBase(SQLModel):
@@ -219,6 +233,65 @@ class TeamMemberPublic(SQLModel):
     joined_at: datetime
     user_email: str
     user_full_name: str | None
+
+# =============================================================================
+# Folder Models
+# =============================================================================
+class FolderBase(SQLModel):
+    name: str = Field(max_length=255, description="Folder name")
+    description: str | None = Field(default=None, max_length=500)
+    type: FolderType = Field(default=FolderType.CUSTOM, description="Folder type")
+    category: FolderCategory = Field(description="Source tree or Clip tree")
+    created_at: datetime = Field(default_factory=datetime.now)
+
+class FolderCreate(FolderBase):
+    parent_id: int | None = Field(default=None, description="Parent folder ID")
+
+class FolderUpdate(SQLModel):
+    name: str | None = Field(default=None, max_length=255)
+    description: str | None = Field(default=None, max_length=500)
+    parent_id: int | None = Field(default=None)
+
+class Folder(FolderBase, table=True):
+    __tablename__ = "folder"
+    __table_args__ = (
+        Index("ix_folder_user_parent", "user_id", "parent_id"),
+        Index("ix_folder_parent_id", "parent_id", "id"),
+        UniqueConstraint("user_id", "parent_id", "name", name="uq_folder_user_parent_name"),
+    )
+    
+    id: int | None = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.id", nullable=False)
+    parent_id: int | None = Field(default=None, foreign_key="folder.id", nullable=True)
+    
+    # Relationships
+    user: Optional["User"] = Relationship(back_populates="folders")
+    
+    parent: Optional["Folder"] = Relationship(
+        back_populates="children",
+        sa_relationship_kwargs={
+            "remote_side": "Folder.id",
+            "foreign_keys": "Folder.parent_id",
+        }
+    )
+    
+    children: List["Folder"] = Relationship(
+        back_populates="parent",
+        sa_relationship_kwargs={"cascade": "all, delete-orphan"}
+    )
+    
+    videos: List["Video"] = Relationship(back_populates="folder")
+
+class FolderPublic(FolderBase):
+    id: int
+    user_id: int
+    parent_id: int | None
+    video_count: int = 0
+    children: List["FolderPublic"] = []
+
+class FoldersPublic(SQLModel):
+    data: list[FolderPublic]
+    count: int
 
 # =============================================================================
 # Project Models
@@ -334,6 +407,7 @@ class VideoBase(ItemBase):
         default=None,
         sa_column=Column(JSON)
     )
+    sport_type: SportType | None = Field(default=None, description="Sport category")
     video_type: VideoType = Field(default=VideoType.SOURCE, description="Type of video: source or clip")
     is_public: bool = Field(default=False)
 
@@ -345,13 +419,31 @@ class VideoUpdate(VideoBase):
     tags: List[str] | None = Field(default=None)
 
 class Video(VideoBase, table=True):
+    __tablename__ = "video"
+    __table_args__ = (
+        Index("ix_video_folder_id_id", "folder_id", "id"),
+    )
+    
     id: int | None = Field(default=None, primary_key=True)
     user_id: int | None = Field(default=None, foreign_key="user.id", nullable=True)
+    folder_id: int | None = Field(default=None, foreign_key="folder.id", nullable=True)
+    parent_video_id: int | None = Field(default=None, foreign_key="video.id", nullable=True)
     
     # Relationships
     user: User | None = Relationship(back_populates="videos")
+    folder: Optional["Folder"] = Relationship(back_populates="videos")
     projects: List[Project] = Relationship(back_populates="videos", link_model=ProjectVideoAssociation)
     tags: List[Tag] | None = Relationship(back_populates="videos", link_model=VideoTagAssociation)
+    
+    # Self-referential for clips derived from source videos
+    parent_video: Optional["Video"] = Relationship(
+        back_populates="children",
+        sa_relationship_kwargs={
+            "remote_side": "Video.id",
+            "foreign_keys": "Video.parent_video_id",
+        }
+    )
+    children: List["Video"] = Relationship(back_populates="parent_video")
     
 
 class VideoPublic(VideoBase):
