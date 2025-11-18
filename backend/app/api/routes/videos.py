@@ -18,16 +18,31 @@ router = APIRouter()
 
 @router.get("/", response_model=VideosPublic)
 def read_videos(
-    session: SessionDep, current_user: CurrentUser, skip: int = 0, limit: int = 100
+    session: SessionDep, 
+    current_user: CurrentUser, 
+    skip: int = 0, 
+    limit: int = 100,
+    folder_id: int | None = Query(None, description="Filter by folder ID, use 'null' for unassigned videos")
 ) -> Any:
     """
     Retrieve videos.
+    Optionally filter by folder_id. Use folder_id=null to get unassigned videos.
     """
 
     if current_user.is_superuser:
         count_statement = select(func.count()).select_from(Video)
+        statement = select(Video)
+        
+        # Apply folder filter
+        if folder_id is not None:
+            count_statement = count_statement.where(Video.folder_id == folder_id)
+            statement = statement.where(Video.folder_id == folder_id)
+        elif folder_id == 0:  # Special case: 0 means null/unassigned
+            count_statement = count_statement.where(Video.folder_id.is_(None))
+            statement = statement.where(Video.folder_id.is_(None))
+            
         count = session.exec(count_statement).one()
-        statement = select(Video).offset(skip).order_by(Video.id.desc()).limit(limit)
+        statement = statement.offset(skip).order_by(Video.id.desc()).limit(limit)
         videos = session.exec(statement).all()
     else:
         count_statement = (
@@ -35,14 +50,21 @@ def read_videos(
             .select_from(Video)
             .where(Video.user_id == current_user.id)
         )
-        count = session.exec(count_statement).one()
         statement = (
             select(Video)
             .where(Video.user_id == current_user.id)
-            .order_by(Video.id.desc())
-            .offset(skip)
-            .limit(limit)
         )
+        
+        # Apply folder filter
+        if folder_id is not None:
+            count_statement = count_statement.where(Video.folder_id == folder_id)
+            statement = statement.where(Video.folder_id == folder_id)
+        elif folder_id == 0:  # Special case: 0 means null/unassigned
+            count_statement = count_statement.where(Video.folder_id.is_(None))
+            statement = statement.where(Video.folder_id.is_(None))
+            
+        count = session.exec(count_statement).one()
+        statement = statement.order_by(Video.id.desc()).offset(skip).limit(limit)
         videos = session.exec(statement).all()
         # Fetch tags for each video
     public_videos = []
@@ -177,7 +199,19 @@ def create_video(
 ) -> Any:
     """
     Create new video and associate it with a project if project_id is provided.
+    Optionally assign to a folder if folder_id is provided.
     """
+    # Validate folder if provided
+    if hasattr(video_in, 'folder_id') and video_in.folder_id:
+        from app.models import Folder, VideoType, FolderCategory
+        from app.api.utils.folder_utils import validate_folder_ownership, validate_category_match
+        
+        folder = validate_folder_ownership(session, video_in.folder_id, current_user.id)
+        
+        # Validate category match
+        video_category = FolderCategory.SOURCE if video_in.video_type == VideoType.SOURCE else FolderCategory.CLIP
+        validate_category_match(folder, video_category)
+    
     # Extract tags before validation to avoid SQLAlchemy relationship issues
     tags_list = video_in.tags
     
@@ -250,6 +284,17 @@ def update_video(
         )
     
     video_data = video_in.model_dump(exclude_unset=True)
+    
+    # Validate folder if being updated
+    if 'folder_id' in video_data and video_data['folder_id'] is not None:
+        from app.models import Folder, VideoType, FolderCategory
+        from app.api.utils.folder_utils import validate_folder_ownership, validate_category_match
+        
+        folder = validate_folder_ownership(session, video_data['folder_id'], current_user.id)
+        
+        # Validate category match
+        video_category = FolderCategory.SOURCE if video.video_type == VideoType.SOURCE else FolderCategory.CLIP
+        validate_category_match(folder, video_category)
     
     # Handle tag updates separately
     new_tags = video_data.pop('tags', None)

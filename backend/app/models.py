@@ -413,9 +413,13 @@ class VideoBase(ItemBase):
 
 class VideoCreate(VideoBase):
     project_id: str | None = Field(default=None)
+    folder_id: int | None = Field(default=None, description="Folder to place video in")
+    parent_video_id: int | None = Field(default=None, description="Parent video if this is a clip")
     tags: List[str] | None = Field(default=None)
 
 class VideoUpdate(VideoBase):
+    folder_id: int | None = Field(default=None, description="Folder to move video to")
+    parent_video_id: int | None = Field(default=None, description="Parent video if this is a clip")
     tags: List[str] | None = Field(default=None)
 
 class Video(VideoBase, table=True):

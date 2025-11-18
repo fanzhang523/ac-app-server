@@ -72,6 +72,10 @@ def create_user(*, session: SessionDep, user_in: UserCreate) -> Any:
         )
 
     user = crud.create_user(session=session, user_create=user_in)
+    
+    # Create root folders for new user
+    from app.api.utils.folder_utils import ensure_root_folders
+    ensure_root_folders(session, user.id)
 
     access_token_expires = timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
     access_token=security.create_access_token(
@@ -137,6 +141,10 @@ def read_user_me(session: SessionDep, current_user: CurrentUser) -> Any:
     """
     Get current user with their teams.
     """
+    # Ensure user has root folders (for existing users)
+    from app.api.utils.folder_utils import ensure_root_folders
+    ensure_root_folders(session, current_user.id)
+    
     # Get team memberships for the current user
     statement = select(Team, TeamMembership).join(
         TeamMembership, Team.id == TeamMembership.team_id
@@ -212,6 +220,10 @@ def register_user(session: SessionDep, user_in: UserRegister) -> Any:
         )
     user_create = UserCreate(**user_in.dict())
     user = crud.create_user(session=session, user_create=user_create)
+    
+    # Create root folders for new user
+    from app.api.utils.folder_utils import ensure_root_folders
+    ensure_root_folders(session, user.id)
     
     access_token_expires = timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
     access_token=security.create_access_token(
