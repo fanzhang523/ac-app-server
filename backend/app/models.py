@@ -246,6 +246,7 @@ class FolderBase(SQLModel):
 
 class FolderCreate(FolderBase):
     parent_id: int | None = Field(default=None, description="Parent folder ID")
+    video_ids: List[int] | None = Field(default=None, description="Optional list of video IDs to add to folder")
 
 class FolderUpdate(SQLModel):
     name: str | None = Field(default=None, max_length=255)

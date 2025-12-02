@@ -18,6 +18,7 @@ from app.models import (
     VideosPublic,
     Message
 )
+from pydantic import BaseModel
 from app.api.utils.folder_utils import (
     ensure_root_folders,
     validate_folder_ownership,
@@ -26,6 +27,17 @@ from app.api.utils.folder_utils import (
 )
 
 router = APIRouter()
+
+
+class AddVideosToFolderRequest(BaseModel):
+    video_ids: list[int]
+
+
+class AddVideosToFolderResponse(BaseModel):
+    added: int
+    already_in_folder: int
+    total_requested: int
+    message: str
 
 
 @router.get("/", response_model=FoldersPublic)
@@ -135,66 +147,45 @@ def get_folder_contents(
     session: SessionDep,
     current_user: CurrentUser,
     folder_id: int,
-    folders_cursor: Optional[int] = Query(None, description="Cursor for folder pagination"),
-    folders_limit: int = Query(50, le=100),
-    videos_cursor: Optional[int] = Query(None, description="Cursor for video pagination"),
-    videos_limit: int = Query(50, le=100)
+    cursor: Optional[int] = Query(None, description="Cursor for folder pagination"),
+    limit: int = Query(50, le=100)
 ) -> Any:
     """
-    Get paginated folder contents (subfolders and videos separately).
+    Get paginated subfolders only. Use /videos endpoint with folder_id to get videos.
     """
     folder = validate_folder_ownership(session, folder_id, current_user.id)
     
     # Get subfolders
     folders_statement = select(Folder).where(Folder.parent_id == folder_id)
-    if folders_cursor:
-        folders_statement = folders_statement.where(Folder.id > folders_cursor)
-    folders_statement = folders_statement.order_by(Folder.id).limit(folders_limit + 1)
+    if cursor:
+        folders_statement = folders_statement.where(Folder.id > cursor)
+    folders_statement = folders_statement.order_by(Folder.id).limit(limit + 1)
     subfolders = session.exec(folders_statement).all()
     
-    has_more_folders = len(subfolders) > folders_limit
+    has_more_folders = len(subfolders) > limit
     if has_more_folders:
-        subfolders = subfolders[:folders_limit]
-    next_folders_cursor = subfolders[-1].id if has_more_folders and subfolders else None
+        subfolders = subfolders[:limit]
+    next_cursor = subfolders[-1].id if has_more_folders and subfolders else None
     
-    # Get videos
-    videos_statement = select(Video).where(Video.folder_id == folder_id)
-    if videos_cursor:
-        videos_statement = videos_statement.where(Video.id > videos_cursor)
-    videos_statement = videos_statement.order_by(Video.id).limit(videos_limit + 1)
-    videos = session.exec(videos_statement).all()
-    
-    has_more_videos = len(videos) > videos_limit
-    if has_more_videos:
-        videos = videos[:videos_limit]
-    next_videos_cursor = videos[-1].id if has_more_videos and videos else None
-    
-    # Build public responses
-    public_folders = [
-        FolderPublic(**f.model_dump(), video_count=0, children=[])
-        for f in subfolders
-    ]
-    
-    public_videos = []
-    for video in videos:
-        # Get tags for video
-        from app.models import Tag, VideoTagAssociation
-        tags_statement = (
-            select(Tag)
-            .join(VideoTagAssociation)
-            .where(VideoTagAssociation.video_id == video.id)
+    # Build public responses with video counts for each subfolder
+    public_folders = []
+    for f in subfolders:
+        video_count = session.exec(
+            select(func.count()).select_from(Video).where(Video.folder_id == f.id)
+        ).one()
+        public_folders.append(
+            FolderPublic(**f.model_dump(), video_count=video_count, children=[])
         )
-        tags = session.exec(tags_statement).all()
-        tag_names = [tag.name for tag in tags]
-        
-        public_videos.append(VideoPublic(**video.model_dump(), tag_names=tag_names))
+    
+    # Get video count for current folder
+    folder_video_count = session.exec(
+        select(func.count()).select_from(Video).where(Video.folder_id == folder_id)
+    ).one()
     
     return {
-        "folder": FolderPublic(**folder.model_dump(), video_count=len(videos), children=[]),
+        "folder": FolderPublic(**folder.model_dump(), video_count=folder_video_count, children=[]),
         "subfolders": public_folders,
-        "videos": public_videos,
-        "next_cursor_folders": next_folders_cursor,
-        "next_cursor_videos": next_videos_cursor
+        "next_cursor": next_cursor
     }
 
 
@@ -234,9 +225,42 @@ def create_folder(
     session.commit()
     session.refresh(folder)
     
+    # Add videos to folder if video_ids provided
+    video_count = 0
+    if folder_in.video_ids:
+        from app.models import VideoType
+        
+        for video_id in folder_in.video_ids:
+            # Get video
+            video = session.get(Video, video_id)
+            if not video:
+                raise HTTPException(
+                    status_code=404,
+                    detail=f"Video with id {video_id} not found"
+                )
+            
+            # Check ownership
+            if video.user_id != current_user.id:
+                raise HTTPException(
+                    status_code=403,
+                    detail=f"Not enough permissions for video {video_id}"
+                )
+            
+            # Validate category match
+            video_category = FolderCategory.SOURCE if video.video_type == VideoType.SOURCE else FolderCategory.CLIP
+            validate_category_match(folder, video_category)
+            
+            # Move video to folder
+            video.folder_id = folder.id
+            session.add(video)
+        
+        session.commit()
+        session.refresh(folder)
+        video_count = len(folder_in.video_ids)
+    
     return FolderPublic(
         **folder.model_dump(),
-        video_count=0,
+        video_count=video_count,
         children=[]
     )
 
@@ -304,11 +328,13 @@ def delete_folder(
     *,
     session: SessionDep,
     current_user: CurrentUser,
-    folder_id: int
+    folder_id: int,
+    delete_videos: bool = Query(False, description="Whether to delete videos inside the folder")
 ) -> Any:
     """
     Delete a folder.
-    Child folders and videos are moved to parent (or left unassigned if no parent).
+    By default, child folders and videos are moved to parent (or left unassigned if no parent).
+    If delete_videos=true, all videos in the folder are permanently deleted.
     """
     folder = validate_folder_ownership(session, folder_id, current_user.id)
     
@@ -326,12 +352,19 @@ def delete_folder(
         child.parent_id = folder.parent_id
         session.add(child)
     
-    # Move videos to parent (or leave unassigned if no parent)
+    # Handle videos based on delete_videos flag
     videos_statement = select(Video).where(Video.folder_id == folder_id)
     videos = session.exec(videos_statement).all()
-    for video in videos:
-        video.folder_id = folder.parent_id
-        session.add(video)
+    
+    if delete_videos:
+        # Delete all videos in the folder permanently
+        for video in videos:
+            session.delete(video)
+    else:
+        # Move videos to parent (or leave unassigned if no parent)
+        for video in videos:
+            video.folder_id = folder.parent_id
+            session.add(video)
     
     # Delete the folder
     session.delete(folder)
@@ -419,4 +452,76 @@ def move_video_to_folder(
     session.commit()
     
     return Message(message="Video moved to folder successfully")
+
+
+@router.post("/{folder_id}/videos", response_model=AddVideosToFolderResponse)
+def add_videos_to_folder(
+    *,
+    session: SessionDep,
+    current_user: CurrentUser,
+    folder_id: int,
+    request: AddVideosToFolderRequest
+) -> Any:
+    """
+    Add multiple videos to a folder.
+    Validates that video types match folder category.
+    Skips videos already in the folder and returns detailed counts.
+    """
+    folder = validate_folder_ownership(session, folder_id, current_user.id)
+    
+    if not request.video_ids:
+        raise HTTPException(status_code=400, detail="No video IDs provided")
+    
+    from app.models import VideoType
+    
+    added = 0
+    already_in_folder = 0
+    total_requested = len(request.video_ids)
+    
+    for video_id in request.video_ids:
+        # Get video
+        video = session.get(Video, video_id)
+        if not video:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Video with id {video_id} not found"
+            )
+        
+        # Check ownership
+        if video.user_id != current_user.id:
+            raise HTTPException(
+                status_code=403,
+                detail=f"Not enough permissions for video {video_id}"
+            )
+        
+        # Validate category match
+        video_category = FolderCategory.SOURCE if video.video_type == VideoType.SOURCE else FolderCategory.CLIP
+        validate_category_match(folder, video_category)
+        
+        # Check if video is already in this folder
+        if video.folder_id == folder_id:
+            already_in_folder += 1
+            continue
+        
+        # Move video to folder
+        video.folder_id = folder_id
+        session.add(video)
+        added += 1
+    
+    session.commit()
+    
+    # Build appropriate message
+    if already_in_folder == total_requested:
+        message = f"All {total_requested} video(s) are already in this folder"
+    elif already_in_folder > 0:
+        message = f"{added} video(s) added to folder ({already_in_folder} already in folder)"
+    else:
+        message = f"{added} video(s) added to folder successfully"
+    
+    return AddVideosToFolderResponse(
+        added=added,
+        already_in_folder=already_in_folder,
+        total_requested=total_requested,
+        message=message
+    )
 

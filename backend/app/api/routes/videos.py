@@ -1,14 +1,14 @@
 import uuid
 from datetime import datetime
-from typing import Any, List
+from typing import Any, List, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Body, UploadFile
 from pydantic import HttpUrl
 from sqlmodel import func, select
-from sqlalchemy import and_
+from sqlalchemy import and_, asc, desc
 
 from app.api.deps import CurrentUser, SessionDep
-from app.models import Video, VideoCreate, VideoPublic, VideosPublic, VideoUpdate, Message, Tag, VideoTagAssociation, Project, ProjectVideoAssociation, User, TeamMembership, ProjectMode
+from app.models import Video, VideoCreate, VideoPublic, VideosPublic, VideoUpdate, Message, Tag, VideoTagAssociation, Project, ProjectVideoAssociation, User, TeamMembership, ProjectMode, VideoType
 from app.tools.azure import upload_file_to_blob_storage
 
 
@@ -20,29 +20,82 @@ router = APIRouter()
 def read_videos(
     session: SessionDep, 
     current_user: CurrentUser, 
-    skip: int = 0, 
-    limit: int = 100,
-    folder_id: int | None = Query(None, description="Filter by folder ID, use 'null' for unassigned videos")
+    cursor: int | None = Query(None, description="Cursor for pagination (last video ID)"),
+    limit: int = Query(50, le=100),
+    folder_id: int | None = Query(None, description="Filter by folder ID, use 'null' for unassigned videos"),
+    video_type: VideoType | None = Query(None, description="Filter by video type (source or clip)"),
+    sort_by: Literal['id', 'created_at', 'title'] | None = Query(None, description="Sort by field: 'id', 'created_at', or 'title'"),
+    sort_order: Literal['asc', 'desc'] | None = Query(None, description="Sort order: 'asc' or 'desc'"),
+    search_text: str | None = Query(None, description="Search query text"),
+    search_field: Literal['title', 'description', 'tags'] | None = Query(None, description="Field to search: 'title', 'description', or 'tags'")
 ) -> Any:
     """
-    Retrieve videos.
+    Retrieve videos with cursor-based pagination.
     Optionally filter by folder_id. Use folder_id=null to get unassigned videos.
+    Optionally filter by video_type to get only SOURCE or CLIP videos.
+    Optionally sort by 'id', 'created_at', or 'title' in 'asc' or 'desc' order.
+    Optionally search by 'title', 'description', or 'tags' using search_text.
     """
+    
+    # Map sort_by parameter to actual Video model columns
+    sort_column_map = {
+        'id': Video.id,
+        'created_at': Video.video_upload_dt,
+        'title': Video.title
+    }
+    
+    # Default sorting: id desc (for backward compatibility)
+    effective_sort_by = sort_by or 'id'
+    effective_sort_order = sort_order or 'desc'
+    
+    sort_column = sort_column_map.get(effective_sort_by, Video.id)
+    order_func = desc if effective_sort_order == 'desc' else asc
+    
+    # Build search subquery for tags if searching by tags
+    tag_video_ids = None
+    if search_text and search_field == 'tags':
+        tag_subquery = (
+            select(VideoTagAssociation.video_id)
+            .join(Tag, VideoTagAssociation.tag_id == Tag.id)
+            .where(Tag.name.ilike(f"%{search_text}%"))
+        )
+        tag_video_ids = tag_subquery
 
     if current_user.is_superuser:
         count_statement = select(func.count()).select_from(Video)
         statement = select(Video)
         
         # Apply folder filter
-        if folder_id is not None:
-            count_statement = count_statement.where(Video.folder_id == folder_id)
-            statement = statement.where(Video.folder_id == folder_id)
-        elif folder_id == 0:  # Special case: 0 means null/unassigned
+        if folder_id == 0:  # Special case: 0 means null/unassigned
             count_statement = count_statement.where(Video.folder_id.is_(None))
             statement = statement.where(Video.folder_id.is_(None))
+        elif folder_id is not None:
+            count_statement = count_statement.where(Video.folder_id == folder_id)
+            statement = statement.where(Video.folder_id == folder_id)
+        
+        # Apply video type filter
+        if video_type is not None:
+            count_statement = count_statement.where(Video.video_type == video_type)
+            statement = statement.where(Video.video_type == video_type)
+        
+        # Apply search filter
+        if search_text and search_field:
+            if search_field == 'title':
+                count_statement = count_statement.where(Video.title.ilike(f"%{search_text}%"))
+                statement = statement.where(Video.title.ilike(f"%{search_text}%"))
+            elif search_field == 'description':
+                count_statement = count_statement.where(Video.description.ilike(f"%{search_text}%"))
+                statement = statement.where(Video.description.ilike(f"%{search_text}%"))
+            elif search_field == 'tags' and tag_video_ids is not None:
+                count_statement = count_statement.where(Video.id.in_(tag_video_ids))
+                statement = statement.where(Video.id.in_(tag_video_ids))
+        
+        # Apply cursor pagination
+        if cursor:
+            statement = statement.where(Video.id < cursor)
             
         count = session.exec(count_statement).one()
-        statement = statement.offset(skip).order_by(Video.id.desc()).limit(limit)
+        statement = statement.order_by(order_func(sort_column)).limit(limit)
         videos = session.exec(statement).all()
     else:
         count_statement = (
@@ -56,15 +109,36 @@ def read_videos(
         )
         
         # Apply folder filter
-        if folder_id is not None:
-            count_statement = count_statement.where(Video.folder_id == folder_id)
-            statement = statement.where(Video.folder_id == folder_id)
-        elif folder_id == 0:  # Special case: 0 means null/unassigned
+        if folder_id == 0:  # Special case: 0 means null/unassigned
             count_statement = count_statement.where(Video.folder_id.is_(None))
             statement = statement.where(Video.folder_id.is_(None))
+        elif folder_id is not None:
+            count_statement = count_statement.where(Video.folder_id == folder_id)
+            statement = statement.where(Video.folder_id == folder_id)
+        
+        # Apply video type filter
+        if video_type is not None:
+            count_statement = count_statement.where(Video.video_type == video_type)
+            statement = statement.where(Video.video_type == video_type)
+        
+        # Apply search filter
+        if search_text and search_field:
+            if search_field == 'title':
+                count_statement = count_statement.where(Video.title.ilike(f"%{search_text}%"))
+                statement = statement.where(Video.title.ilike(f"%{search_text}%"))
+            elif search_field == 'description':
+                count_statement = count_statement.where(Video.description.ilike(f"%{search_text}%"))
+                statement = statement.where(Video.description.ilike(f"%{search_text}%"))
+            elif search_field == 'tags' and tag_video_ids is not None:
+                count_statement = count_statement.where(Video.id.in_(tag_video_ids))
+                statement = statement.where(Video.id.in_(tag_video_ids))
+        
+        # Apply cursor pagination
+        if cursor:
+            statement = statement.where(Video.id < cursor)
             
         count = session.exec(count_statement).one()
-        statement = statement.order_by(Video.id.desc()).offset(skip).limit(limit)
+        statement = statement.order_by(order_func(sort_column)).limit(limit)
         videos = session.exec(statement).all()
         # Fetch tags for each video
     public_videos = []
