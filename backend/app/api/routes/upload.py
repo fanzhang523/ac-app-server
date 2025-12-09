@@ -67,6 +67,7 @@ class UploadInitResponse(BaseModel):
 class UploadCompleteRequest(BaseModel):
     video_id: str
     blob_path: str
+    file_name: str  # Original filename (without extension)
     project_id: Optional[str] = None
     sports_type: str
     skip_processing: bool = False
@@ -264,7 +265,7 @@ async def complete_video_upload(
             })
         else:
             # No trimming - single video
-            video_name = request_data.video_id  # Use original video_id as name
+            video_name = request_data.file_name  # Use original filename
             video_tags = []
             video_trim_start = -1.0
             video_trim_end = -1.0
@@ -274,6 +275,8 @@ async def complete_video_upload(
         video_processing_status_dict = get_video_processing_status(request_data.skip_processing)
         
         # Create video record in database
+        # Note: Individual videos are always CLIPs (for editing)
+        # Only when trimming do we also create a SOURCE parent
         video_in = VideoCreate(
             title=video_name,
             video_name_extension=request_data.blob_path.split('.')[-1],
@@ -281,10 +284,10 @@ async def complete_video_upload(
             user_id=current_user.id,
             video_upload_dt=datetime.now(),
             project_id=request_data.project_id,
-            video_type=VideoType.CLIP if has_trimming else VideoType.SOURCE,  # CLIP if trimming, SOURCE otherwise
+            video_type=VideoType.CLIP,  # All editable videos are CLIPs
             sport_type=request_data.sports_type,  # Sport type
             tags=video_tags,
-            parent_video_id=source_video_db_id if has_trimming else None,  # Link to source video
+            parent_video_id=source_video_db_id if has_trimming else None,  # Link to source if trimming
             # Metadata fields - will be populated by encode worker
             video_start_frame=None,
             video_max_frame=None,
@@ -470,7 +473,7 @@ async def upload_video_from_url(
         user_id=current_user.id,
         video_upload_dt=datetime.now(),
         project_id=request_data.project_id,
-        video_type=VideoType.SOURCE,  # URL uploads are always SOURCE
+        video_type=VideoType.CLIP,  # URL uploads are always CLIPs (editable videos)
         sport_type=request_data.sports_type,  # Sport type
         tags=[],
         # Metadata fields - will be populated by encode worker
