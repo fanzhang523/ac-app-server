@@ -17,9 +17,16 @@ from app.api.deps import CurrentUser, SessionDep
 from app.api.routes.videos import create_video, update_video
 from app.api.routes.audios import create_audio
 from app.api.routes.users import register_user
-from app.tools.azure import upload_file_to_blob_storage, upload_audio_to_blob_storage, get_audio_content_type
+from app.api.utils.upload_utils import (
+    generate_video_id,
+    get_video_data_to_load,
+    get_video_processing_status,
+    get_source_video_data_to_load,
+    get_source_video_processing_status
+)
+from app.tools.azure import upload_file_to_blob_storage, upload_audio_to_blob_storage, get_audio_content_type, generate_upload_sas_url
 from app.tools.queue_service import get_queue_service, QueueType
-from app.models import Video, VideoCreate, UploadPublic, UploadBase, VideoUpdate, UserRegister, ProcessingStatus, ProgressPublic, AudioCreate
+from app.models import Video, VideoCreate, UploadPublic, UploadBase, VideoUpdate, UserRegister, ProcessingStatus, ProgressPublic, AudioCreate, VideoType
 from app.utils import download_video_from_url, generate_temp_password_email, send_email
 from app.core.config import settings
 from app.core.db import engine
@@ -44,6 +51,34 @@ class VideoClipsData(BaseModel):
     clips: List[VideoClip]
     count: int
     has_trimming: bool
+
+# New models for SAS-based upload
+class UploadInitRequest(BaseModel):
+    file_name: str
+    file_ext: str
+    project_id: Optional[str] = None
+
+class UploadInitResponse(BaseModel):
+    video_id: str
+    sas_url: str
+    blob_path: str
+    status: str
+
+class UploadCompleteRequest(BaseModel):
+    video_id: str
+    blob_path: str
+    project_id: Optional[str] = None
+    sports_type: str
+    skip_processing: bool = False
+    video_clips_data: Optional[str] = None
+    target_user_email: Optional[str] = None
+
+class UploadUrlRequest(BaseModel):
+    url: str
+    project_id: Optional[str] = None
+    sports_type: str
+    skip_processing: bool = False
+    target_user_email: Optional[str] = None
 
 def create_new_user_from_email(target_user_email: str, session: SessionDep) -> CurrentUser:
     target_user = crud.get_user_by_email(
@@ -82,70 +117,438 @@ def create_new_user_from_email(target_user_email: str, session: SessionDep) -> C
             )
     
     return target_user
-    
-async def process_video_async(video_database_id: int, video_id: str, new_video_name_ext: str, tier: int, sports_type: str):
-    logger.info(f"[Checking encode progress].")
-    
-    # Create a new session for the background task
-    with Session(engine) as session:
-        while True:
-            # Access the video processing progress
-            statement = select(Video).where(Video.id == video_database_id)
-            video = session.exec(statement).one()
-            session.refresh(video)
-            
-            # Find video task in video_data_to_load
-            logger.info(f"[Video data to load: {video.video_data_to_load}].")
-            video_task = next((task for task in video.video_data_to_load if task['type'] == 'video'), None)
-            if not video_task:
-                logger.error(f"[Error: Video task not found].")
-                raise HTTPException(status_code=400, detail={
-                    "status": "error",
-                    "data": {"message": "Video task configuration not found"}
-                })
-            
-            encode_status = video_task['status']  # Now we know the status exists
-            logger.info(f"[Encode status: {encode_status}].")
-            if encode_status == ProcessingStatus.ERROR.value:
-                error_message = video_task.get('error', 'Unknown error during video encoding')
-                logger.error(f"[Error: {error_message}].")
-                raise HTTPException(status_code=400, detail={
-                    "status": "error",
-                    "data": {"message": error_message}
-                })
-            
-            elif encode_status == ProcessingStatus.FINISHED.value:
-                break
-                
-            await asyncio.sleep(3)
-            
-            # Clear SQLAlchemy session to ensure fresh data
-            session.expire_all()
-            
-        
-        player_limit = {
-            'basketball': 10,
-            'soccer': 22,
-            'volleyball': 12,
-            'lacrosse': 20,
-        }
 
-        # Submit processing task
-        processing_task_data = {
-            "video_id": video_id,
-            "video_name_ext": new_video_name_ext,
-            "player_limit": player_limit.get(sports_type, 10),
-            "priority": tier,
-            "blob_container": BLOB_CONTAINER
-        }
-        headers = {'Content-Type': 'application/json'}
-        submit_task_response = requests.post(
-            f'{ORCHESTRATOR_APP_URL}/submit_task',
-            data=json.dumps(processing_task_data),
-            headers=headers
+@router.post("/videos/upload/init", response_model=UploadInitResponse)
+def init_video_upload(
+    *,
+    session: SessionDep,
+    current_user: CurrentUser,
+    request_data: UploadInitRequest,
+) -> Any:
+    """
+    Initialize a video upload and generate a SAS URL for direct client upload to Azure Blob Storage.
+    
+    Returns:
+    - video_id: Unique identifier for this video
+    - sas_url: Time-limited URL for direct upload to Azure Blob Storage
+    - blob_path: The blob path where the video will be stored
+    """
+    video_id = generate_video_id()
+    
+    # Generate blob path: {video_id}/{video_id}.{ext}
+    blob_path = f"{video_id}/{video_id}.{request_data.file_ext}"
+    
+    # Generate SAS URL with write permissions (60 minute expiry)
+    try:
+        sas_url = generate_upload_sas_url(
+            blob_path=blob_path,
+            container_name=BLOB_CONTAINER,
+            expiry_minutes=60,
+            content_type="video/mp4"
         )
-        if submit_task_response.status_code != 200:
-            logger.error(f"[Error: Failed to submit processing task].")
+        logger.info(f"[Generated SAS URL for upload] - video_id: {video_id}")
+    except Exception as e:
+        logger.error(f"[Error generating SAS URL] - {str(e)}")
+        raise HTTPException(
+            status_code=500,
+            detail={
+                "status": "error",
+                "data": {"message": "Failed to generate upload URL"}
+            }
+        )
+    
+    return UploadInitResponse(
+        video_id=video_id,
+        sas_url=sas_url,
+        blob_path=blob_path,
+        status="success"
+    )
+
+@router.post("/videos/upload/complete", response_model=UploadPublic)
+async def complete_video_upload(
+    background_tasks: BackgroundTasks,
+    *,
+    session: SessionDep,
+    current_user: CurrentUser,
+    request_data: UploadCompleteRequest,
+) -> Any:
+    """
+    Complete the video upload after client has uploaded to Azure Blob Storage.
+    Creates database records and triggers video encoding/processing.
+    
+    Supports trimming: if video_clips_data contains clips, creates multiple video records
+    and submits a single encode task that will process all clips.
+    """
+    logger.info(f"[Complete upload request received] - video_id: {request_data.video_id}")
+    
+    # Handle target user email if provided
+    if request_data.target_user_email:
+        current_user = create_new_user_from_email(request_data.target_user_email, session)
+    
+    # Parse clip data if provided
+    clips = []
+    has_trimming = False
+    video_count = 1
+    
+    if request_data.video_clips_data:
+        try:
+            video_clips_parsed = json.loads(request_data.video_clips_data)
+            clips = video_clips_parsed.get("clips", [])
+            clip_count = video_clips_parsed.get("count", 0)
+            has_trimming = video_clips_parsed.get("hasTrimming", False)
+            video_count = 1 if not has_trimming and clip_count == 0 else clip_count
+        except json.JSONDecodeError as e:
+            logger.error(f"[Error parsing video_clips_data] - {str(e)}")
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "status": "error",
+                    "data": {"message": "Invalid video clips data format"}
+                }
+            )
+    
+    # Prepare data for encoding task
+    video_infos = []
+    clip_encode_data = []  # For worker: [{video_id, start_time, end_time, name, tags}, ...]
+    source_video_db_id = None  # Track source video DB ID for parent relationship
+    
+    # If trimming mode, first create the SOURCE video record
+    if has_trimming and clips:
+        source_video_in = VideoCreate(
+            title=f"Source: {request_data.blob_path.split('/')[-1]}",
+            video_name_extension=request_data.blob_path.split('.')[-1],
+            game_id=request_data.video_id,  # Source uses the blob video_id
+            user_id=current_user.id,
+            video_upload_dt=datetime.now(),
+            project_id=request_data.project_id,
+            video_type=VideoType.SOURCE,  # Mark as SOURCE using enum
+            sport_type=request_data.sports_type,  # Sport type
+            tags=[],
+            # Metadata fields - will be populated by encode worker (though source won't be encoded)
+            video_start_frame=None,
+            video_max_frame=None,
+            video_fps=None,
+            video_duration=None,
+            video_width=None,
+            video_height=None,
+            video_player_meta=[],
+            video_processing_status=get_source_video_processing_status(),
+            video_data_to_load=get_source_video_data_to_load()
+        )
+        source_video_create = create_video(
+            session=session,
+            current_user=current_user,
+            video_in=source_video_in
+        )
+        source_video_db_id = source_video_create.id
+        logger.info(f"[Created SOURCE video record] - video_id: {request_data.video_id}, db_id: {source_video_db_id}")
+    
+    for i in range(video_count):
+        # Generate unique video_id for each clip
+        clip_video_id = generate_video_id()
+        
+        if has_trimming and clips:
+            clip = clips[i]
+            video_name = clip.get("name", f"Clip-{i+1}")
+            video_tags = clip.get("tags", [])
+            video_trim_start = clip.get("startTime", -1.0)
+            video_trim_end = clip.get("endTime", -1.0)
+            
+            # Add to encode data for worker
+            clip_encode_data.append({
+                "video_id": clip_video_id,
+                "start_time": video_trim_start,
+                "end_time": video_trim_end,
+                "name": video_name,
+                "tags": video_tags
+            })
+        else:
+            # No trimming - single video
+            video_name = request_data.video_id  # Use original video_id as name
+            video_tags = []
+            video_trim_start = -1.0
+            video_trim_end = -1.0
+        
+        # Prepare video_data_to_load and processing status based on skip_processing flag
+        video_data_to_load = get_video_data_to_load(request_data.skip_processing)
+        video_processing_status_dict = get_video_processing_status(request_data.skip_processing)
+        
+        # Create video record in database
+        video_in = VideoCreate(
+            title=video_name,
+            video_name_extension=request_data.blob_path.split('.')[-1],
+            game_id=clip_video_id,
+            user_id=current_user.id,
+            video_upload_dt=datetime.now(),
+            project_id=request_data.project_id,
+            video_type=VideoType.CLIP if has_trimming else VideoType.SOURCE,  # CLIP if trimming, SOURCE otherwise
+            sport_type=request_data.sports_type,  # Sport type
+            tags=video_tags,
+            parent_video_id=source_video_db_id if has_trimming else None,  # Link to source video
+            # Metadata fields - will be populated by encode worker
+            video_start_frame=None,
+            video_max_frame=None,
+            video_fps=None,
+            video_duration=None,
+            video_width=None,
+            video_height=None,
+            video_player_meta=[],
+            video_processing_status=video_processing_status_dict,
+            video_data_to_load=video_data_to_load
+        )
+        video_create = create_video(
+            session=session,
+            current_user=current_user,
+            video_in=video_in
+        )
+        
+        video_database_id = video_create.id
+        logger.info(f"[Created video record] - video_id: {clip_video_id}, db_id: {video_database_id}")
+        
+        # Build response video_info
+        video_info = {
+            "id": video_database_id,
+            "game_id": clip_video_id,
+            "title": video_name,
+            "video_start_frame": None,
+            "video_max_frame": None,
+            "video_fps": None,
+            "video_duration": None,
+            "video_width": None,
+            "video_height": None,
+            "video_player_meta": [],
+            "video_data_to_load": video_data_to_load
+        }
+        video_infos.append(video_info)
+    
+    # Submit encode task to orchestrator
+    # For trimming: submit ONE task with source blob + all clip info
+    # For single video: submit task with just the video_id
+    try:
+        if has_trimming and clips:
+            # Trimming mode: pass source blob path and clip data to worker
+            pre_check_url = f'{ORCHESTRATOR_APP_URL}/pre_check'
+            params = {
+                'video_id': request_data.video_id,  # Source video_id for blob lookup
+                'video_name_ext': request_data.blob_path.split('/')[-1],
+                'priority': current_user.tier,
+                'blob_container': BLOB_CONTAINER,
+                'clips': json.dumps(clip_encode_data),  # Pass clips data to worker
+                'sports_type': request_data.sports_type,
+                'skip_processing': '1' if request_data.skip_processing else '0'
+            }
+        else:
+            # Single video mode
+            clip_video_id = video_infos[0]["game_id"]
+            pre_check_url = f'{ORCHESTRATOR_APP_URL}/pre_check'
+            params = {
+                'video_id': clip_video_id,
+                'video_name_ext': request_data.blob_path.split('/')[-1],
+                'priority': current_user.tier,
+                'blob_container': BLOB_CONTAINER,
+                'video_trim_start': -1.0,
+                'video_trim_end': -1.0,
+                'sports_type': request_data.sports_type,
+                'skip_processing': '1' if request_data.skip_processing else '0'
+            }
+        
+        pre_check_response = requests.get(pre_check_url, params=params)
+        if pre_check_response.status_code != 200:
+            logger.error(f"[Error submitting encode task] - {pre_check_response.text}")
+            raise HTTPException(
+                status_code=pre_check_response.status_code,
+                detail={
+                    "status": "error",
+                    "data": {"message": "Failed to start video encoding"}
+                }
+            )
+        
+        logger.info(f"[Submitted encode task] - video_id: {request_data.video_id}")
+        
+        # Worker will handle AI processing submission directly after encoding
+        # No need for background polling task
+        
+    except requests.exceptions.RequestException as e:
+        logger.error(f"[Error connecting to orchestrator] - {str(e)}")
+        raise HTTPException(
+            status_code=500,
+            detail={
+                "status": "error",
+                "data": {"message": "Failed to connect to processing server"}
+            }
+        )
+    
+    return UploadPublic(data=video_infos, status="success")
+
+@router.post("/videos/upload/url", response_model=UploadPublic)
+async def upload_video_from_url(
+    background_tasks: BackgroundTasks,
+    *,
+    session: SessionDep,
+    current_user: CurrentUser,
+    request_data: UploadUrlRequest,
+) -> Any:
+    """
+    Upload a video from a URL. Server downloads the video, uploads to blob storage,
+    creates database record, and triggers encoding/processing.
+    
+    This is a single synchronous API that handles the entire flow.
+    """
+    logger.info(f"[URL upload request received] - url: {request_data.url}")
+    
+    # Handle target user email if provided
+    if request_data.target_user_email:
+        current_user = create_new_user_from_email(request_data.target_user_email, session)
+    
+    # Download video from URL
+    video_file, check = await download_video_from_url(request_data.url)
+    if check == -1:
+        logger.error(f"[Error downloading from URL] - {request_data.url}")
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "status": "error",
+                "data": {"message": "Failed to download video from URL"}
+            }
+        )
+    elif check == -2:
+        logger.error(f"[Invalid video format] - {request_data.url}")
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "status": "error",
+                "data": {"message": "Invalid video format"}
+            }
+        )
+    elif check == -3:
+        logger.error(f"[Video too large] - {request_data.url}")
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "status": "error",
+                "data": {"message": "Video too large"}
+            }
+        )
+    
+    # Generate video ID and upload to blob storage
+    video_id = generate_video_id()
+    file_ext = video_file.filename.split('.')[-1] if video_file.filename else 'mp4'
+    new_video_name_ext = f"{video_id}.{file_ext}"
+    blob_folder_name = video_id
+    
+    try:
+        # Read file content
+        video_file_content = video_file.file.read()
+        
+        # Upload to blob storage
+        upload_file_to_blob_storage(
+            video_file_content,
+            blob_folder_name,
+            new_video_name_ext,
+            BLOB_CONTAINER
+        )
+        logger.info(f"[Uploaded video to blob storage] - video_id: {video_id}")
+    except Exception as e:
+        logger.error(f"[Error uploading to blob storage] - {str(e)}")
+        raise HTTPException(
+            status_code=500,
+            detail={
+                "status": "error",
+                "data": {"message": f"Failed to upload video: {str(e)}"}
+            }
+        )
+    
+    # Prepare video_data_to_load and processing status based on skip_processing flag
+    video_data_to_load = get_video_data_to_load(request_data.skip_processing)
+    video_processing_status_dict = get_video_processing_status(request_data.skip_processing)
+    
+    # Create video record in database
+    video_in = VideoCreate(
+        title=video_file.filename or f"Video-{video_id}",
+        video_name_extension=file_ext,
+        game_id=video_id,
+        user_id=current_user.id,
+        video_upload_dt=datetime.now(),
+        project_id=request_data.project_id,
+        video_type=VideoType.SOURCE,  # URL uploads are always SOURCE
+        sport_type=request_data.sports_type,  # Sport type
+        tags=[],
+        # Metadata fields - will be populated by encode worker
+        video_start_frame=None,
+        video_max_frame=None,
+        video_fps=None,
+        video_duration=None,
+        video_width=None,
+        video_height=None,
+        video_player_meta=[],
+        video_processing_status=video_processing_status_dict,
+        video_data_to_load=video_data_to_load
+    )
+    video_create = create_video(
+        session=session,
+        current_user=current_user,
+        video_in=video_in
+    )
+    
+    video_database_id = video_create.id
+    logger.info(f"[Created video record] - video_id: {video_id}, db_id: {video_database_id}")
+    
+    # Submit encode task to orchestrator
+    try:
+        pre_check_url = f'{ORCHESTRATOR_APP_URL}/pre_check'
+        params = {
+            'video_id': video_id,
+            'video_name_ext': new_video_name_ext,
+            'priority': current_user.tier,
+            'blob_container': BLOB_CONTAINER,
+            'video_trim_start': -1.0,
+            'video_trim_end': -1.0,
+            'sports_type': request_data.sports_type,
+            'skip_processing': '1' if request_data.skip_processing else '0'
+        }
+        
+        pre_check_response = requests.get(pre_check_url, params=params)
+        if pre_check_response.status_code != 200:
+            logger.error(f"[Error submitting encode task] - {pre_check_response.text}")
+            raise HTTPException(
+                status_code=pre_check_response.status_code,
+                detail={
+                    "status": "error",
+                    "data": {"message": "Failed to start video encoding"}
+                }
+            )
+        
+        logger.info(f"[Submitted encode task] - video_id: {video_id}")
+        
+        # Worker will handle AI processing submission directly after encoding
+        # No need for background polling task
+        
+    except requests.exceptions.RequestException as e:
+        logger.error(f"[Error connecting to orchestrator] - {str(e)}")
+        raise HTTPException(
+            status_code=500,
+            detail={
+                "status": "error",
+                "data": {"message": "Failed to connect to processing server"}
+            }
+        )
+    
+    # Build response
+    video_info = {
+        "id": video_database_id,
+        "game_id": video_id,
+        "title": video_file.filename or f"Video-{video_id}",
+        "video_start_frame": None,
+        "video_max_frame": None,
+        "video_fps": None,
+        "video_duration": None,
+        "video_width": None,
+        "video_height": None,
+        "video_player_meta": [],
+        "video_data_to_load": video_data_to_load
+    }
+    
+    return UploadPublic(data=[video_info], status="success")
     
 @router.post("/videos/upload", response_model=UploadPublic)
 async def upload_video(
@@ -164,14 +567,19 @@ async def upload_video(
     video_file: Optional[UploadFile] = File(None),
     target_user_email: Optional[str] = Form(None),
 ) -> Any:
+    """
+    DEPRECATED: Legacy upload endpoint - use /videos/upload/init + /complete for file uploads
+    or /videos/upload/url for URL uploads.
+    
+    This endpoint is maintained for backward compatibility only.
+    """
+    logger.warning("[DEPRECATED] /videos/upload endpoint called - please migrate to new SAS-based upload flow")
     
     if debug:
         # Return fake video meta for debug mode
-        date = datetime.now().strftime("%m%d%y")
-        
         video_infos = []
         for i in range(video_count):
-            video_id = f"{date}-{uuid.uuid4()}"
+            video_id = generate_video_id()
             
             if video_clips_data and has_trimming:
                 video_name = clips[i].get("name", f"testVideo-{i+1}")
@@ -221,8 +629,6 @@ async def upload_video(
         
         # Always return array format as per UploadPublic model definition
         return UploadPublic(data=video_infos, status="success")
-    
-    date = datetime.now().strftime("%m%d%y")
 
     logger.info(f"[Received upload request]")        
             
@@ -325,7 +731,7 @@ async def upload_video(
     
         # upload video to blob storage
         try:
-            video_id = f"{date}-{uuid.uuid4()}"
+            video_id = generate_video_id()
             blob_folder_name = video_id
             # rename the video file to the video_id
             new_video_name_ext = f"{video_id}.{file_ext}"
@@ -351,7 +757,9 @@ async def upload_video(
             'priority': upload_in.tier,
             'blob_container': BLOB_CONTAINER,
             'video_trim_start': upload_in.video_trim_start,
-            'video_trim_end': upload_in.video_trim_end
+            'video_trim_end': upload_in.video_trim_end,
+            'sports_type': sports_type,
+            'skip_processing': '1' if skip_processing else '0'
         }
         pre_check_response = requests.get(pre_check_url, params=params)
         if pre_check_response.status_code != 200:
@@ -363,25 +771,8 @@ async def upload_video(
             }
             logger.error(f"Failed to check video metadata for {new_video_name_ext}.")
             raise HTTPException(status_code=pre_check_response.status_code, detail=error_message)
-        
-        video_info = pre_check_response.json().get("data")
-        
-        # Check for abnormal FPS after pre-check
-        video_fps = video_info.get("video_fps")
-        if video_fps and video_fps > 200:
-            logger.error(f"[Error: Abnormal video frame rate detected - {video_fps} FPS for video {video_id}].")
-            error_message = {
-                "status": "error",
-                "data": {
-                    "message": f"Abnormal video frame rate detected: {video_fps}. Frame rate values above 200 are not supported."
-                }
-            }
-            raise HTTPException(status_code=400, detail=error_message)
             
         # Prepare video_data_to_load for skip_processing mode
-        video_data_to_load = None
-        video_processing_status_dict = None
-        
         if skip_processing:
             video_data_to_load = [
                 {"type": "video", "required": True, "status": ProcessingStatus.PENDING.value},
@@ -391,7 +782,6 @@ async def upload_video(
                 {"type": "data", "required": False, "status": ProcessingStatus.SKIPPED.value},
                 {"type": "mask", "required": False, "status": ProcessingStatus.SKIPPED.value}
             ]
-            video_info["video_data_to_load"] = video_data_to_load
             
             # Set appropriate status when AI processing is skipped
             video_processing_status_dict = {
@@ -403,6 +793,16 @@ async def upload_video(
                 "overall": "Transcoding started (AI processing skipped)"
             }
         else:
+            # Default video_data_to_load - will be updated during encode with actual metadata
+            video_data_to_load = [
+                {"type": "video", "required": True, "status": ProcessingStatus.PENDING.value},
+                {"type": "sprite", "required": True, "status": ProcessingStatus.PENDING.value},
+                {"type": "webvtt", "required": True, "status": ProcessingStatus.PENDING.value},
+                {"type": "thumbnail", "required": False, "status": ProcessingStatus.PENDING.value},
+                {"type": "data", "required": False, "status": ProcessingStatus.PENDING.value},
+                {"type": "mask", "required": False, "status": ProcessingStatus.PENDING.value}
+            ]
+            
             # Default status for full processing
             video_processing_status_dict = {
                 "encode_video": "starting",
@@ -413,7 +813,7 @@ async def upload_video(
                 "overall": "Transcoding started"
             }
         
-        # Create video in database with all information including pre-check metadata
+        # Create video in database WITHOUT metadata (will be populated during encode)
         video_in = VideoCreate(
             title=video_name,
             video_name_extension=file_ext,
@@ -423,15 +823,16 @@ async def upload_video(
             project_id=upload_in.project_id,
             video_type=upload_in.sports_type,
             tags=video_tags,
-            video_start_frame=video_info.get("video_start_frame"),
-            video_max_frame=video_info.get("video_max_frame"),
-            video_fps=video_info.get("video_fps"),
-            video_duration=video_info.get("video_duration"),
-            video_width=video_info.get("video_width"),
-            video_height=video_info.get("video_height"),
-            video_player_meta=video_info.get("video_player_meta"),
+            # Metadata fields - will be populated by encode worker
+            video_start_frame=None,
+            video_max_frame=None,
+            video_fps=None,
+            video_duration=None,
+            video_width=None,
+            video_height=None,
+            video_player_meta=[],
             video_processing_status=video_processing_status_dict,
-            video_data_to_load=video_info.get("video_data_to_load")
+            video_data_to_load=video_data_to_load
         )
         video_create = create_video(
             session=session, 
@@ -440,22 +841,26 @@ async def upload_video(
         )
         
         video_database_id = video_create.id
-        # append video_create.id to video_meta
-        video_info["id"] = video_database_id
         logger.info(f"[Added video {video_id} info to database].")
+        
+        # Build response video_info (metadata will be None until encode completes)
+        video_info = {
+            "id": video_database_id,
+            "game_id": video_id,
+            "title": video_name,
+            "video_start_frame": None,
+            "video_max_frame": None,
+            "video_fps": None,
+            "video_duration": None,
+            "video_width": None,
+            "video_height": None,
+            "video_player_meta": [],
+            "video_data_to_load": video_data_to_load
+        }
 
-        if not skip_processing:
-        # Add the background task
-            background_tasks.add_task(
-                process_video_async,
-                video_database_id,
-                video_id,
-                new_video_name_ext,
-                upload_in.tier,
-                upload_in.sports_type
-            )
-            logger.info(f"[Submitted video processing task].")
-            logger.info(f"[Finished upload request] - {video_id}.")
+        # Note: Old endpoint - worker will handle AI processing submission
+        logger.info(f"[Submitted video processing task].")
+        logger.info(f"[Finished upload request] - {video_id}.")
         
         video_infos.append(video_info)
         time.sleep(1)

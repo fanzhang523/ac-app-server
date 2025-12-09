@@ -210,3 +210,46 @@ def generate_blob_sas_url(
     account_url = account_url.rstrip('/')
     blob_path_clean = blob_path.lstrip('/')
     return f"{account_url}/{container_name}/{blob_path_clean}?{sas_token}"
+
+
+def generate_upload_sas_url(
+    blob_path: str,
+    container_name: str = settings.AZURE_STORAGE_CONTAINER_NAME,
+    expiry_minutes: int = 60,
+    content_type: str = "video/mp4"
+) -> str:
+    """
+    Generate a time-limited SAS URL for direct upload from client to Azure Blob Storage.
+
+    Parameters
+    - blob_path: Path to the blob within the container
+    - container_name: Azure Blob Storage container name
+    - expiry_minutes: Minutes until the SAS expires (default 60 minutes)
+    - content_type: Content type for the blob (default video/mp4)
+
+    Returns
+    - A full URL including SAS token with write and create permissions
+    """
+    shared_access_key = os.getenv("AZURE_STORAGE_ACCESS_KEY")
+    if not shared_access_key:
+        raise ValueError("AZURE_STORAGE_ACCESS_KEY environment variable is not set.")
+
+    storage_account_name = os.getenv("AZURE_STORAGE_ACCOUNT_NAME")
+    if not storage_account_name:
+        raise ValueError("AZURE_STORAGE_ACCOUNT_NAME environment variable is not set.")
+
+    # Generate SAS token with write and create permissions
+    sas_token = generate_blob_sas(
+        account_name=storage_account_name,
+        container_name=container_name,
+        blob_name=blob_path,
+        account_key=shared_access_key,
+        permission=BlobSasPermissions(write=True, create=True),
+        expiry=datetime.utcnow() + timedelta(minutes=expiry_minutes),
+        content_type=content_type,
+    )
+
+    # Use direct storage account URL for uploads (not Front Door)
+    direct_account_url = f"https://{storage_account_name}.blob.core.windows.net"
+    blob_path_clean = blob_path.lstrip('/')
+    return f"{direct_account_url}/{container_name}/{blob_path_clean}?{sas_token}"
