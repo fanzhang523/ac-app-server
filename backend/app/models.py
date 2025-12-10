@@ -40,6 +40,7 @@ class SportType(str, Enum):
     SOURCE = "source"
     BASKETBALL = "basketball"
     SOCCER = "soccer"
+    FOOTBALL = "football"
     VOLLEYBALL = "volleyball"
     TENNIS = "tennis"
     LACROSSE = "lacrosse"
@@ -103,6 +104,7 @@ class UserBase(SQLModel):
     is_onboarded: bool | None = Field(default=False)
     is_agreement_accepted: bool | None = Field(default=False)
     is_rated: bool | None = Field(default=False)
+    selected_sports_type: str | None = Field(default=None)
     api_key: str | None = Field(default=None)
 
 class UserCreate(UserBase):
@@ -133,6 +135,7 @@ class UserUpdateMe(SQLModel):
     is_agreement_accepted: bool | None = Field(default=False)
     is_rated: bool | None = Field(default=False)
     api_key: str | None = Field(default=None)
+    selected_sports_type: str | None = Field(default=None)
 
 class TeamMembership(SQLModel, table=True):
     team_id: int = Field(foreign_key="team.id", primary_key=True)

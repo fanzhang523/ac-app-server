@@ -35,9 +35,9 @@ from app import crud
 router = APIRouter()
     
 # ip addr show docker0  
-# ENVIRONMENT = settings.ENVIRONMENT
-ORCHESTRATOR_APP_URL = settings.ORCHESTRATOR_APP_URL
-# ORCHESTRATOR_APP_URL = "http://172.17.0.1:5000" if ENVIRONMENT == "local" else settings.ORCHESTRATOR_APP_URL
+ENVIRONMENT = settings.ENVIRONMENT
+# ORCHESTRATOR_APP_URL = settings.ORCHESTRATOR_APP_URL
+ORCHESTRATOR_APP_URL = "http://172.17.0.1:5000" if ENVIRONMENT == "local" else settings.ORCHESTRATOR_APP_URL
 # BLOB_CONTAINER = "video-data-dev" if ENVIRONMENT in ("local", "staging") else "video-data"
 BLOB_CONTAINER = settings.AZURE_STORAGE_CONTAINER_NAME
 
@@ -245,10 +245,9 @@ async def complete_video_upload(
         logger.info(f"[Created SOURCE video record] - video_id: {request_data.video_id}, db_id: {source_video_db_id}")
     
     for i in range(video_count):
-        # Generate unique video_id for each clip
-        clip_video_id = generate_video_id()
-        
         if has_trimming and clips:
+            # Trimming mode: generate NEW video_id for each clip
+            clip_video_id = generate_video_id()
             clip = clips[i]
             video_name = clip.get("name", f"Clip-{i+1}")
             video_tags = clip.get("tags", [])
@@ -264,7 +263,8 @@ async def complete_video_upload(
                 "tags": video_tags
             })
         else:
-            # No trimming - single video
+            # Single video mode: use the video_id from init (already uploaded to this location)
+            clip_video_id = request_data.video_id
             video_name = request_data.file_name  # Use original filename
             video_tags = []
             video_trim_start = -1.0
