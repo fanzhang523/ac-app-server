@@ -1,7 +1,7 @@
 from datetime import datetime, timedelta
 import json
 import os
-from azure.storage.blob import BlobServiceClient, ContentSettings, generate_blob_sas, BlobSasPermissions
+from azure.storage.blob import BlobServiceClient, ContentSettings, generate_blob_sas, BlobSasPermissions, generate_container_sas, ContainerSasPermissions
 from typing import Optional
 from jinja2 import Template
 from pathlib import Path
@@ -149,6 +149,36 @@ def download_blob_content(blob_path, container_name=settings.AZURE_STORAGE_CONTA
         raise ValueError(f"Failed to fetch blob: {str(e)}")
 
 
+def delete_blob_folder(folder_name: str, container_name: str = settings.AZURE_STORAGE_CONTAINER_NAME):
+    """
+    Delete all blobs in a folder (video_id directory) from Azure Blob Storage.
+    
+    Parameters:
+    - folder_name: The folder/prefix to delete (e.g., video_id)
+    - container_name: Azure Blob Storage container name
+    """
+    blob_service_client = get_blob_service_client_account_key()
+    container_client = blob_service_client.get_container_client(container_name)
+    
+    try:
+        # List all blobs with the folder prefix
+        blobs = container_client.list_blobs(name_starts_with=folder_name)
+        
+        # Delete each blob
+        deleted_count = 0
+        for blob in blobs:
+            container_client.delete_blob(blob.name)
+            deleted_count += 1
+            logger.debug(f"Deleted blob: {blob.name}")
+        
+        logger.info(f"Deleted {deleted_count} blobs from folder {folder_name} in container {container_name}")
+        return deleted_count
+    except Exception as e:
+        logger.error(f"Failed to delete blob folder {folder_name}: {str(e)}")
+        raise ValueError(f"Failed to delete blob folder: {str(e)}")
+
+
+
 def generate_blob_sas_url(
     blob_path: str,
     container_name: str = settings.AZURE_STORAGE_CONTAINER_NAME,
@@ -216,19 +246,23 @@ def generate_upload_sas_url(
     blob_path: str,
     container_name: str = settings.AZURE_STORAGE_CONTAINER_NAME,
     expiry_minutes: int = 60,
-    content_type: str = "video/mp4"
+    content_type: str = "video/mp4",
+    enable_block_upload: bool = True
 ) -> str:
     """
     Generate a time-limited SAS URL for direct upload from client to Azure Blob Storage.
+    
+    Supports parallel block uploads for faster large file uploads when enable_block_upload=True.
 
     Parameters
     - blob_path: Path to the blob within the container
     - container_name: Azure Blob Storage container name
     - expiry_minutes: Minutes until the SAS expires (default 60 minutes)
     - content_type: Content type for the blob (default video/mp4)
+    - enable_block_upload: Enable block blob permissions for parallel uploads (default True)
 
     Returns
-    - A full URL including SAS token with write and create permissions
+    - A full URL including SAS token with write, create, and block permissions
     """
     shared_access_key = os.getenv("AZURE_STORAGE_ACCESS_KEY")
     if not shared_access_key:
@@ -238,13 +272,21 @@ def generate_upload_sas_url(
     if not storage_account_name:
         raise ValueError("AZURE_STORAGE_ACCOUNT_NAME environment variable is not set.")
 
-    # Generate SAS token with write and create permissions
+    # Generate SAS token with write, create, and optionally add/tag permissions for block uploads
+    # Block uploads require: write (for Put Block), create (for new blob), add (for appending blocks)
+    permissions = BlobSasPermissions(
+        write=True, 
+        create=True,
+        add=enable_block_upload,  # Required for Put Block List
+        tag=enable_block_upload   # Optional: allows setting blob tags
+    )
+    
     sas_token = generate_blob_sas(
         account_name=storage_account_name,
         container_name=container_name,
         blob_name=blob_path,
         account_key=shared_access_key,
-        permission=BlobSasPermissions(write=True, create=True),
+        permission=permissions,
         expiry=datetime.utcnow() + timedelta(minutes=expiry_minutes),
         content_type=content_type,
     )

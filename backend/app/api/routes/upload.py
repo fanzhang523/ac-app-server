@@ -63,16 +63,20 @@ class UploadInitResponse(BaseModel):
     sas_url: str
     blob_path: str
     status: str
+    # Block upload configuration for faster parallel uploads
+    block_size_mb: int = 4  # Recommended block size in MB
+    max_concurrency: int = 8  # Recommended parallel upload threads
 
 class UploadCompleteRequest(BaseModel):
     video_id: str
-    blob_path: str
     file_name: str  # Original filename (without extension)
+    file_ext: str
     project_id: Optional[str] = None
     sports_type: str
     skip_processing: bool = False
     video_clips_data: Optional[str] = None
     target_user_email: Optional[str] = None
+    original_video_duration: Optional[float] = None
 
 class UploadUrlRequest(BaseModel):
     url: str
@@ -162,12 +166,13 @@ def init_video_upload(
         video_id=video_id,
         sas_url=sas_url,
         blob_path=blob_path,
-        status="success"
+        status="success",
+        block_size_mb=4,  # 4MB blocks recommended for videos
+        max_concurrency=8  # 8 parallel uploads for optimal speed
     )
 
 @router.post("/videos/upload/complete", response_model=UploadPublic)
 async def complete_video_upload(
-    background_tasks: BackgroundTasks,
     *,
     session: SessionDep,
     current_user: CurrentUser,
@@ -213,15 +218,14 @@ async def complete_video_upload(
     clip_encode_data = []  # For worker: [{video_id, start_time, end_time, name, tags}, ...]
     source_video_db_id = None  # Track source video DB ID for parent relationship
     
-    # If trimming mode, first create the SOURCE video record
+    # If trimming mode, first create the SOURCE video record, don't add project_id to the SOURCE video
     if has_trimming and clips:
         source_video_in = VideoCreate(
-            title=f"Source: {request_data.blob_path.split('/')[-1]}",
-            video_name_extension=request_data.blob_path.split('.')[-1],
+            title=request_data.file_name.split('.')[0],
+            video_name_extension=request_data.file_ext,
             game_id=request_data.video_id,  # Source uses the blob video_id
             user_id=current_user.id,
             video_upload_dt=datetime.now(),
-            project_id=request_data.project_id,
             video_type=VideoType.SOURCE,  # Mark as SOURCE using enum
             sport_type=request_data.sports_type,  # Sport type
             tags=[],
@@ -229,7 +233,7 @@ async def complete_video_upload(
             video_start_frame=None,
             video_max_frame=None,
             video_fps=None,
-            video_duration=None,
+            video_duration=request_data.original_video_duration,
             video_width=None,
             video_height=None,
             video_player_meta=[],
@@ -253,6 +257,7 @@ async def complete_video_upload(
             video_tags = clip.get("tags", [])
             video_trim_start = clip.get("startTime", -1.0)
             video_trim_end = clip.get("endTime", -1.0)
+            skip_processing = clip.get("skipProcessing", False)
             
             # Add to encode data for worker
             clip_encode_data.append({
@@ -260,7 +265,8 @@ async def complete_video_upload(
                 "start_time": video_trim_start,
                 "end_time": video_trim_end,
                 "name": video_name,
-                "tags": video_tags
+                "tags": video_tags,
+                "skip_processing": skip_processing  # Per-clip skip_processing flag
             })
         else:
             # Single video mode: use the video_id from init (already uploaded to this location)
@@ -269,17 +275,19 @@ async def complete_video_upload(
             video_tags = []
             video_trim_start = -1.0
             video_trim_end = -1.0
+            # Use the overall skip_processing flag for the single video
+            skip_processing = request_data.skip_processing
         
-        # Prepare video_data_to_load and processing status based on skip_processing flag
-        video_data_to_load = get_video_data_to_load(request_data.skip_processing)
-        video_processing_status_dict = get_video_processing_status(request_data.skip_processing)
+        # Prepare video_data_to_load and processing status based on each clip's skip_processing flag
+        video_data_to_load = get_video_data_to_load(skip_processing)
+        video_processing_status_dict = get_video_processing_status(skip_processing)
         
         # Create video record in database
         # Note: Individual videos are always CLIPs (for editing)
         # Only when trimming do we also create a SOURCE parent
         video_in = VideoCreate(
             title=video_name,
-            video_name_extension=request_data.blob_path.split('.')[-1],
+            video_name_extension=request_data.file_ext,
             game_id=clip_video_id,
             user_id=current_user.id,
             video_upload_dt=datetime.now(),
@@ -333,12 +341,12 @@ async def complete_video_upload(
             pre_check_url = f'{ORCHESTRATOR_APP_URL}/pre_check'
             params = {
                 'video_id': request_data.video_id,  # Source video_id for blob lookup
-                'video_name_ext': request_data.blob_path.split('/')[-1],
+                'video_name_ext': f"{request_data.video_id}.{request_data.file_ext}",
                 'priority': current_user.tier,
                 'blob_container': BLOB_CONTAINER,
-                'clips': json.dumps(clip_encode_data),  # Pass clips data to worker
+                'clips': json.dumps(clip_encode_data),  # Pass clips data to worker (each clip has its own skip_processing)
                 'sports_type': request_data.sports_type,
-                'skip_processing': '1' if request_data.skip_processing else '0'
+                'skip_processing': '1'  # Source video never needs AI processing; per-clip skip_processing is in clips data
             }
         else:
             # Single video mode
@@ -346,7 +354,7 @@ async def complete_video_upload(
             pre_check_url = f'{ORCHESTRATOR_APP_URL}/pre_check'
             params = {
                 'video_id': clip_video_id,
-                'video_name_ext': request_data.blob_path.split('/')[-1],
+                'video_name_ext': f"{clip_video_id}.{request_data.file_ext}",
                 'priority': current_user.tier,
                 'blob_container': BLOB_CONTAINER,
                 'video_trim_start': -1.0,
