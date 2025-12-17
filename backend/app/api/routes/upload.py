@@ -218,35 +218,48 @@ async def complete_video_upload(
     clip_encode_data = []  # For worker: [{video_id, start_time, end_time, name, tags}, ...]
     source_video_db_id = None  # Track source video DB ID for parent relationship
     
-    # If trimming mode, first create the SOURCE video record, don't add project_id to the SOURCE video
+    # If trimming mode, first check if SOURCE video record exists, otherwise create it
     if has_trimming and clips:
-        source_video_in = VideoCreate(
-            title=request_data.file_name.split('.')[0],
-            video_name_extension=request_data.file_ext,
-            game_id=request_data.video_id,  # Source uses the blob video_id
-            user_id=current_user.id,
-            video_upload_dt=datetime.now(),
-            video_type=VideoType.SOURCE,  # Mark as SOURCE using enum
-            sport_type=request_data.sports_type,  # Sport type
-            tags=[],
-            # Metadata fields - will be populated by encode worker (though source won't be encoded)
-            video_start_frame=None,
-            video_max_frame=None,
-            video_fps=None,
-            video_duration=request_data.original_video_duration,
-            video_width=None,
-            video_height=None,
-            video_player_meta=[],
-            video_processing_status=get_source_video_processing_status(),
-            video_data_to_load=get_source_video_data_to_load()
+        # Check if SOURCE video with this game_id already exists
+        statement = select(Video).where(
+            Video.game_id == request_data.video_id,
+            Video.video_type == VideoType.SOURCE
         )
-        source_video_create = create_video(
-            session=session,
-            current_user=current_user,
-            video_in=source_video_in
-        )
-        source_video_db_id = source_video_create.id
-        logger.info(f"[Created SOURCE video record] - video_id: {request_data.video_id}, db_id: {source_video_db_id}")
+        existing_source_video = session.exec(statement).first()
+        
+        if existing_source_video:
+            # Use existing SOURCE video record
+            source_video_db_id = existing_source_video.id
+            logger.info(f"[Using existing SOURCE video record] - video_id: {request_data.video_id}, db_id: {source_video_db_id}")
+        else:
+            # Create new SOURCE video record
+            source_video_in = VideoCreate(
+                title=request_data.file_name.split('.')[0],
+                video_name_extension=request_data.file_ext,
+                game_id=request_data.video_id,  # Source uses the blob video_id
+                user_id=current_user.id,
+                video_upload_dt=datetime.now(),
+                video_type=VideoType.SOURCE,  # Mark as SOURCE using enum
+                sport_type=request_data.sports_type,  # Sport type
+                tags=[],
+                # Metadata fields - will be populated by encode worker (though source won't be encoded)
+                video_start_frame=None,
+                video_max_frame=None,
+                video_fps=None,
+                video_duration=request_data.original_video_duration,
+                video_width=None,
+                video_height=None,
+                video_player_meta=[],
+                video_processing_status=get_source_video_processing_status(),
+                video_data_to_load=get_source_video_data_to_load()
+            )
+            source_video_create = create_video(
+                session=session,
+                current_user=current_user,
+                video_in=source_video_in
+            )
+            source_video_db_id = source_video_create.id
+            logger.info(f"[Created SOURCE video record] - video_id: {request_data.video_id}, db_id: {source_video_db_id}")
     
     for i in range(video_count):
         if has_trimming and clips:
