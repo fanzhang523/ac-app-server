@@ -17,16 +17,18 @@ import copy
 class TaskStatus(str, Enum):
     PENDING = "pending"
     ONGOING = "ongoing"
-    HALF_FINISHED = "half-finished"
+    MERGING = "merging"
     FINISHED = "finished"
     FAILED = "failed"
     ERROR = "error"
+    SKIPPED = "skipped"
 
 class TaskType(str, Enum):
     ENCODE_VIDEO = "encode_video"
     TRACKING = "tracking"
-    POSE_ESTIMATION = "pose_estimation"
+    DETECTION = "detection"
     SEGMENTATION = "segmentation"
+    DATA_POST_PROCESSING = "data_post_processing"
 
 class ProgressMessage(BaseModel):
     video_id: str
@@ -63,16 +65,16 @@ class ProgressHandler:
         # Simplified task type mapping
         self.task_type_mapping = {
             TaskType.ENCODE_VIDEO: "video",
-            TaskType.TRACKING: "data.tracking", 
-            TaskType.POSE_ESTIMATION: "data.pose_estimation",
-            TaskType.SEGMENTATION: "mask"
+            TaskType.TRACKING: "data.tracking",
+            TaskType.DETECTION: "data.detection",
+            TaskType.SEGMENTATION: "mask",
+            TaskType.DATA_POST_PROCESSING: "data.post_processing"
         }
         
         # Default progress structure
         self.default_progress = {
-            "overall": 0,
             "video": 0,
-            "data": {"tracking": 0, "pose_estimation": 0},
+            "data": {"tracking": 0, "detection": 0, "post_processing": 0},
             "mask": 0
         }
     
@@ -116,19 +118,18 @@ class ProgressHandler:
         if task_type == TaskType.ENCODE_VIDEO:
             current_progress['video'] = max(current_progress['video'], progress_percent)
         elif task_type == TaskType.TRACKING:
+            print(f"Tracking progress: {progress_percent}")
             current_progress['data']['tracking'] = max(current_progress['data']['tracking'], progress_percent)
-        elif task_type == TaskType.POSE_ESTIMATION:
-            current_progress['data']['pose_estimation'] = max(current_progress['data']['pose_estimation'], progress_percent)
+        elif task_type == TaskType.DETECTION:
+            print(f"Detection progress: {progress_percent}")
+            current_progress['data']['detection'] = max(current_progress['data']['detection'], progress_percent)
         elif task_type == TaskType.SEGMENTATION:
             current_progress['mask'] = max(current_progress['mask'], progress_percent)
+        elif task_type == TaskType.DATA_POST_PROCESSING:
+            current_progress['data']['post_processing'] = max(current_progress['data']['post_processing'], progress_percent)
         else:
             logger.warning(f"Unknown task type: {task_type}")
     
-    def _calculate_overall_progress(self, progress: Dict) -> int:
-        """Calculate overall progress percentage"""
-        data_progress = (progress['data']['tracking'] + progress['data']['pose_estimation']) / 2
-        overall = (progress['video'] + data_progress + progress['mask']) / 3
-        return round(overall)
     
     def _update_data_to_load_status(self, video_data_to_load: List, task_type: str, status: str, progress: Dict) -> List:
         """Update video_data_to_load status with cleaner logic"""
@@ -153,13 +154,21 @@ class ProgressHandler:
             # Update status based on entry type and task type
             if self._should_update_entry_status(entry_dict['type'], task_type):
                 if entry_dict['type'] == 'data':
-                    # Check if both tracking and pose_estimation are complete
-                    if (progress['data']['tracking'] >= 100 and 
-                        progress['data']['pose_estimation'] >= 100):
+                    # Data is only marked as finished when merge completes
+                    if task_type == TaskType.DATA_POST_PROCESSING and status == TaskStatus.FINISHED:
                         entry_dict['status'] = TaskStatus.FINISHED
-                    elif (progress['data']['tracking'] >= 100 or 
-                          progress['data']['pose_estimation'] >= 100):
-                        entry_dict['status'] = TaskStatus.HALF_FINISHED
+                    elif task_type in [TaskType.TRACKING, TaskType.DETECTION]:
+                        # For tracking/detection, update to ongoing but never to finished
+                        if status == TaskStatus.FINISHED:
+                            # Check if both tracking and detection are complete
+                            if (progress['data'].get('tracking', 0) >= 100 and 
+                                progress['data'].get('detection', 0) >= 100):
+                                # Both complete but waiting for merge
+                                entry_dict['status'] = TaskStatus.MERGING
+                            else:
+                                entry_dict['status'] = TaskStatus.ONGOING
+                        else:
+                            entry_dict['status'] = status
                     else:
                         entry_dict['status'] = status
                 else:
@@ -174,20 +183,62 @@ class ProgressHandler:
         update_mapping = {
             'video': [TaskType.ENCODE_VIDEO],
             'mask': [TaskType.SEGMENTATION],
-            'data': [TaskType.TRACKING, TaskType.POSE_ESTIMATION]
+            'data': [TaskType.TRACKING, TaskType.DETECTION, TaskType.DATA_POST_PROCESSING]
         }
         return task_type in update_mapping.get(entry_type, [])
     
-
+    def _initialize_status_dict(self, current_status: Optional[Dict[str, str]]) -> Dict[str, str]:
+        """Initialize or ensure status dict has all required keys"""
+        # Handle None or string (backward compatibility during migration)
+        if current_status is None or isinstance(current_status, str):
+            return {
+                "encode_video": "pending",
+                "tracking": "pending",
+                "detection": "pending",
+                "segmentation": "pending",
+                "data_post_processing": "pending",
+                "overall": "Not started"
+            }
+        
+        # Ensure all keys exist in existing dict
+        required_keys = ["encode_video", "tracking", "detection", "segmentation", "data_post_processing", "overall"]
+        for key in required_keys:
+            if key not in current_status:
+                current_status[key] = "pending"
+        
+        return current_status
     
-    def _is_processing_complete(self, progress: Dict) -> bool:
-        """Check if all processing components are complete"""
-        return all([
-            progress['video'] >= 100,
-            progress['data']['tracking'] >= 100,
-            progress['data']['pose_estimation'] >= 100,
-            progress['mask'] >= 100
-        ])
+    def _is_processing_complete(self, video_data_to_load: List, progress: Dict, status_dict: Dict[str, str]) -> bool:
+        """Check if all required processing components are complete or skipped"""
+        # Check if a task is complete or skipped
+        def is_task_done(task_name: str) -> bool:
+            return status_dict.get(task_name) in [TaskStatus.FINISHED, TaskStatus.SKIPPED]
+        
+        # Check video encoding (always required)
+        if not is_task_done("encode_video"):
+            return False
+        
+        # Check data tasks (tracking, detection, post_processing)
+        data_task = next((task for task in video_data_to_load if task['type'] == 'data'), None)
+        if data_task:
+            if data_task['status'] == 'skipped':
+                # Data processing is skipped, no need to check
+                pass
+            elif data_task['status'] != TaskStatus.FINISHED:
+                # Data processing is required but not finished
+                return False
+        
+        # Check mask/segmentation
+        mask_task = next((task for task in video_data_to_load if task['type'] == 'mask'), None)
+        if mask_task:
+            if mask_task['status'] == 'skipped':
+                # Mask processing is skipped, no need to check
+                pass
+            elif mask_task['status'] != TaskStatus.FINISHED:
+                # Mask processing is required but not finished
+                return False
+        
+        return True
     
     async def update_database_status(self, session: SessionDep, current_user: CurrentUser, 
                                    video_id: str, task_type: str, progress: float, 
@@ -217,9 +268,6 @@ class ProgressHandler:
             # Update progress for specific task
             self._update_progress_for_task(current_progress, task_type, progress)
             
-            # Calculate overall progress
-            current_progress['overall'] = self._calculate_overall_progress(current_progress)
-            
             # Update video_data_to_load status
             video.video_data_to_load = self._update_data_to_load_status(
                 video.video_data_to_load, task_type, status, current_progress
@@ -228,17 +276,42 @@ class ProgressHandler:
             # Update video progress
             video.video_processing_progress = current_progress
             
-            # Simplified processing status update
+            # Initialize/ensure status dict structure (use deep copy to ensure SQLAlchemy detects changes)
+            status_dict = copy.deepcopy(self._initialize_status_dict(video.video_processing_status))
+            
+            # Update task-specific status
             if status == TaskStatus.ERROR and error_message:
-                video.video_processing_status = error_message
+                status_dict[task_type] = f"Error {error_message}"
                 logger.info(f"Video {video_id} processing failed for task {task_type}: {error_message}")
             else:
-                video.video_processing_status = f"{task_type}: {status}"
-
-            if self._is_processing_complete(current_progress):
-                video.video_processing_status = "All completed"
-                video.video_upload_comp_dt = datetime.now()
-                logger.info(f"Video {video_id} processing completed")
+                status_dict[task_type] = status
+            
+            # Update overall status based on completion
+            if self._is_processing_complete(video.video_data_to_load, current_progress, status_dict):
+                # Check if any tasks were skipped
+                has_skipped_tasks = any(
+                    task['status'] == 'skipped' 
+                    for task in video.video_data_to_load 
+                    if task['type'] in ['data', 'mask']
+                )
+                
+                if has_skipped_tasks:
+                    status_dict["overall"] = "Transcoding completed (AI processing skipped)"
+                else:
+                    status_dict["overall"] = "All completed"
+                
+                # Set completion timestamp if not already set
+                if not video.video_upload_comp_dt:
+                    video.video_upload_comp_dt = datetime.now()
+                    logger.info(f"Video {video_id} processing completed")
+            elif any("Error" in v for v in status_dict.values() if v != status_dict.get("overall")):
+                # If any task has an error, mark overall as error
+                status_dict["overall"] = "Error in processing"
+            else:
+                status_dict["overall"] = "Processing"
+            
+            # Set the updated status dict
+            video.video_processing_status = status_dict
 
             
             # Commit changes

@@ -53,6 +53,17 @@ def test_token(current_user: CurrentUser) -> Any:
     return current_user
 
 
+@router.post("/check-email/{email}")
+def check_email_exists(email: str, session: SessionDep) -> dict[str, bool]:
+    """
+    Check if an email exists in the system.
+    Returns {"exists": true/false}
+    Used to determine whether to show login or signup form.
+    """
+    user = crud.get_user_by_email(session=session, email=email)
+    return {"exists": user is not None}
+
+
 @router.post("/password-recovery/{email}")
 def recover_password(email: str, session: SessionDep) -> Message:
     """

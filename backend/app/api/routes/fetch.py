@@ -13,7 +13,7 @@ ENVIRONMENT = settings.ENVIRONMENT
 VIDEO_BLOB_CONTAINER = settings.AZURE_STORAGE_CONTAINER_NAME
 AUDIO_BLOB_CONTAINER = "audio-data"
 
-@router.get("/videos/{id}/fetch")
+@router.api_route("/videos/{id}/fetch", methods=["GET", "HEAD"])
 def fetch_file(
     session: SessionDep,
     current_user: CurrentUser,

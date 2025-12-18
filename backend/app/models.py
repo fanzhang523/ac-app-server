@@ -3,8 +3,8 @@ from sqlmodel import Field, SQLModel, Relationship, Column
 from pydantic import EmailStr
 from datetime import datetime, time
 from typing import Any, Dict, List, Optional
-from sqlalchemy import JSON
-from uuid import uuid4
+from sqlalchemy import JSON, text, Index, UniqueConstraint
+from uuid import uuid4, UUID
 
 # =============================================================================
 # Reusable Fields
@@ -35,6 +35,29 @@ class ProjectRatio(str, Enum):
     RATIO_1_1 = "1_1"
     RATIO_4_3 = "4_3"
     RATIO_3_4 = "3_4"
+
+class SportType(str, Enum):
+    SOURCE = "source"
+    BASKETBALL = "basketball"
+    SOCCER = "soccer"
+    FOOTBALL = "football"
+    VOLLEYBALL = "volleyball"
+    TENNIS = "tennis"
+    LACROSSE = "lacrosse"
+    OTHERS = "others"
+
+class VideoType(str, Enum):
+    SOURCE = "source"
+    CLIP = "clip"
+
+class FolderType(str, Enum):
+    ROOT = "root"
+    CUSTOM = "custom"
+    SYSTEM = "system"
+
+class FolderCategory(str, Enum):
+    SOURCE = "source"
+    CLIP = "clip"
 
 # =============================================================================
 # Authentication Models
@@ -81,6 +104,7 @@ class UserBase(SQLModel):
     is_onboarded: bool | None = Field(default=False)
     is_agreement_accepted: bool | None = Field(default=False)
     is_rated: bool | None = Field(default=False)
+    selected_sports_type: str | None = Field(default=None)
     api_key: str | None = Field(default=None)
     oauth_provider: str | None = Field(default=None, max_length=50)
     oauth_provider_id: str | None = Field(default=None, max_length=255, index=True)
@@ -118,6 +142,7 @@ class UserUpdateMe(SQLModel):
     is_agreement_accepted: bool | None = Field(default=False)
     is_rated: bool | None = Field(default=False)
     api_key: str | None = Field(default=None)
+    selected_sports_type: str | None = Field(default=None)
 
 class TeamMembership(SQLModel, table=True):
     team_id: int = Field(foreign_key="team.id", primary_key=True)
@@ -142,6 +167,7 @@ class User(UserBase, table=True):
     support: list["Support"] = Relationship(back_populates="user")
     export: list["Export"] = Relationship(back_populates="user")
     published_exports: List["PublishedExport"] = Relationship(back_populates="user")
+    folders: list["Folder"] = Relationship(back_populates="user")
 
 
 class TeamBase(SQLModel):
@@ -158,6 +184,7 @@ class TeamPublic(TeamBase):
 class UserPublic(UserBase):
     id: int
     is_survey_completed: bool = False
+    interested_product_id: UUID | None = None
 
 class UsersPublic(SQLModel):
     data: list[UserPublic]
@@ -218,6 +245,66 @@ class TeamMemberPublic(SQLModel):
     user_full_name: str | None
 
 # =============================================================================
+# Folder Models
+# =============================================================================
+class FolderBase(SQLModel):
+    name: str = Field(max_length=255, description="Folder name")
+    description: str | None = Field(default=None, max_length=500)
+    type: FolderType = Field(default=FolderType.CUSTOM, description="Folder type")
+    category: FolderCategory = Field(description="Source tree or Clip tree")
+    created_at: datetime = Field(default_factory=datetime.now)
+
+class FolderCreate(FolderBase):
+    parent_id: int | None = Field(default=None, description="Parent folder ID")
+    video_ids: List[int] | None = Field(default=None, description="Optional list of video IDs to add to folder")
+
+class FolderUpdate(SQLModel):
+    name: str | None = Field(default=None, max_length=255)
+    description: str | None = Field(default=None, max_length=500)
+    parent_id: int | None = Field(default=None)
+
+class Folder(FolderBase, table=True):
+    __tablename__ = "folder"
+    __table_args__ = (
+        Index("ix_folder_user_parent", "user_id", "parent_id"),
+        Index("ix_folder_parent_id", "parent_id", "id"),
+        UniqueConstraint("user_id", "parent_id", "name", name="uq_folder_user_parent_name"),
+    )
+    
+    id: int | None = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.id", nullable=False)
+    parent_id: int | None = Field(default=None, foreign_key="folder.id", nullable=True)
+    
+    # Relationships
+    user: Optional["User"] = Relationship(back_populates="folders")
+    
+    parent: Optional["Folder"] = Relationship(
+        back_populates="children",
+        sa_relationship_kwargs={
+            "remote_side": "Folder.id",
+            "foreign_keys": "Folder.parent_id",
+        }
+    )
+    
+    children: List["Folder"] = Relationship(
+        back_populates="parent",
+        sa_relationship_kwargs={"cascade": "all, delete-orphan"}
+    )
+    
+    videos: List["Video"] = Relationship(back_populates="folder")
+
+class FolderPublic(FolderBase):
+    id: int
+    user_id: int
+    parent_id: int | None
+    video_count: int = 0
+    children: List["FolderPublic"] = []
+
+class FoldersPublic(SQLModel):
+    data: list[FolderPublic]
+    count: int
+
+# =============================================================================
 # Project Models
 # =============================================================================
 class ProjectBase(SQLModel):
@@ -273,19 +360,17 @@ class ProjectPublic(ProjectBase):
 # =============================================================================
 
 class VideoProcessingProgress(SQLModel):
-    overall: int = 0
     video: int = 0
     data: Dict[str, int] = Field(
-        default_factory=lambda: {"tracking": 0, "pose_estimation": 0}
+        default_factory=lambda: {"tracking": 0, "detection": 0, "post_processing": 0}
     )
     mask: int = 0
 
     def to_dict(self) -> Dict[str, Any]:
         return {
-            "overall": self.overall,
             "video": self.video,
             "data": self.data,
-            "mask": self.mask
+            "mask": self.mask,
         }
 
 class VideoTagAssociation(SQLModel, table=True):
@@ -329,23 +414,52 @@ class VideoBase(ItemBase):
         default_factory=lambda: VideoProcessingProgress().to_dict(),
         sa_column=Column(JSON)
     )
-    video_processing_status: str | None = Field(default=None)
-    video_type: str | None = Field(default=None)
+    video_processing_status: Dict[str, str] | None = Field(
+        default=None,
+        sa_column=Column(JSON)
+    )
+    sport_type: SportType | None = Field(default=None, description="Sport category")
+    video_type: VideoType = Field(default=VideoType.SOURCE, description="Type of video: source or clip")
     is_public: bool = Field(default=False)
 
 class VideoCreate(VideoBase):
     project_id: str | None = Field(default=None)
+    folder_id: int | None = Field(default=None, description="Folder to place video in")
+    parent_video_id: int | None = Field(default=None, description="Parent video if this is a clip")
     tags: List[str] | None = Field(default=None)
 
 class VideoUpdate(VideoBase):
+    folder_id: int | None = Field(default=None, description="Folder to move video to")
+    parent_video_id: int | None = Field(default=None, description="Parent video if this is a clip")
     tags: List[str] | None = Field(default=None)
 
 class Video(VideoBase, table=True):
+    __tablename__ = "video"
+    __table_args__ = (
+        Index("ix_video_folder_id_id", "folder_id", "id"),
+    )
+    
     id: int | None = Field(default=None, primary_key=True)
     user_id: int | None = Field(default=None, foreign_key="user.id", nullable=True)
+    folder_id: int | None = Field(default=None, foreign_key="folder.id", nullable=True)
+    parent_video_id: int | None = Field(default=None, foreign_key="video.id", nullable=True)
+    
+    # Relationships
     user: User | None = Relationship(back_populates="videos")
+    folder: Optional["Folder"] = Relationship(back_populates="videos")
     projects: List[Project] = Relationship(back_populates="videos", link_model=ProjectVideoAssociation)
     tags: List[Tag] | None = Relationship(back_populates="videos", link_model=VideoTagAssociation)
+    
+    # Self-referential for clips derived from source videos
+    parent_video: Optional["Video"] = Relationship(
+        back_populates="children",
+        sa_relationship_kwargs={
+            "remote_side": "Video.id",
+            "foreign_keys": "Video.parent_video_id",
+        }
+    )
+    children: List["Video"] = Relationship(back_populates="parent_video")
+    
 
 class VideoPublic(VideoBase):
     id: int
@@ -612,3 +726,56 @@ class PublishedExportPublic(PublishedExportBase):
 class PublishedExportsPublic(SQLModel):
     data: list[PublishedExportPublic]
     count: int
+
+
+# =============================================================================
+# Product Models
+# =============================================================================
+class ProductBase(SQLModel):
+    stripe_product_id: str | None = Field(default=None, max_length=255, description="Stripe product ID")
+    stripe_price_id: str | None = Field(default=None, max_length=255, unique=True, description="Stripe price ID")
+    name: str = Field(max_length=255, unique=True, description="Product name")
+    price_per_billing: float | None = Field(default=None, description="Price per billing cycle")
+    billing_frequency: str | None = Field(default=None, max_length=50, description="Billing frequency (monthly, yearly, etc.)")
+    features: Dict[str, Any] | None = Field(default=None, sa_column=Column(JSON), description="Product features and limits")
+
+class ProductCreate(ProductBase):
+    pass
+
+class ProductUpdate(SQLModel):
+    stripe_product_id: str | None = Field(default=None, max_length=255)
+    stripe_price_id: str | None = Field(default=None, max_length=255, unique=True)
+    name: str | None = Field(default=None, max_length=255, unique=True)
+    price_per_billing: float | None = Field(default=None)
+    billing_frequency: str | None = Field(default=None, max_length=50)
+    features: Dict[str, Any] | None = Field(default=None, sa_column=Column(JSON))
+
+class Product(ProductBase, table=True):
+    id: UUID | None = Field(default=None, primary_key=True, description="UUID primary key")
+
+class ProductPublic(ProductBase):
+    id: UUID
+
+class ProductsPublic(SQLModel):
+    data: list[ProductPublic]
+    count: int
+
+# =============================================================================
+# Product Interest Models
+# =============================================================================
+class ProductInterestBase(SQLModel):
+    user_id: int = Field(foreign_key="user.id", description="User who showed interest")
+    product_id: UUID = Field(foreign_key="product.id", description="Product of interest")
+    interested_at: datetime = Field(default_factory=datetime.now, description="When interest was recorded")
+
+class ProductInterestCreate(SQLModel):
+    product_id: UUID = Field(description="Product ID user is interested in")
+    cancel_url: str = Field(max_length=500, description="URL to redirect on cancel")
+    success_url: str = Field(max_length=500, description="URL to redirect on success")
+
+class ProductInterest(ProductInterestBase, table=True):
+    __tablename__ = "product_interest"
+    id: UUID | None = Field(default=None, primary_key=True, sa_column_kwargs={"server_default": text("gen_random_uuid()")}, description="UUID primary key")
+
+class ProductInterestPublic(ProductInterestBase):
+    id: UUID

@@ -4,7 +4,7 @@ from fastapi import APIRouter, HTTPException
 from sqlmodel import Session, select
 
 from app.api.deps import CurrentUser, SessionDep
-from app.models import Survey, SurveyCreate, SurveyPublic, SurveyUpdate, Message
+from app.models import Survey, SurveyCreate, SurveyPublic, SurveyUpdate, Message, User
 
 router = APIRouter()
 
@@ -33,6 +33,15 @@ def create_survey(
     survey = Survey.from_orm(survey_in)
     survey.user_id = current_user.id
     session.add(survey)
+    
+    # Extract and save sports type to user record
+    sports_type = survey_in.which_sports.lower().strip()
+    # Normalize the sports type value
+    valid_sports = ['basketball', 'soccer', 'football', 'volleyball', 'lacrosse', 'tennis', 'others']
+    if sports_type in valid_sports:
+        current_user.selected_sports_type = sports_type
+        session.add(current_user)
+    
     session.commit()
     session.refresh(survey)
     return survey
@@ -52,6 +61,15 @@ def update_survey(
     survey_data = survey_in.dict(exclude_unset=True)
     for key, value in survey_data.items():
         setattr(survey, key, value)
+    
+    # Extract and save sports type to user record if which_sports is being updated
+    if survey_in.which_sports:
+        sports_type = survey_in.which_sports.lower().strip()
+        # Normalize the sports type value
+        valid_sports = ['basketball', 'soccer', 'football', 'volleyball', 'lacrosse', 'tennis', 'others']
+        if sports_type in valid_sports:
+            current_user.selected_sports_type = sports_type
+            session.add(current_user)
     
     session.add(survey)
     session.commit()

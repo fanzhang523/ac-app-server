@@ -30,6 +30,9 @@ from app.models import (
     Team,
     TeamMembership,
     TeamPublic,
+    ProductInterestCreate,
+    ProductInterest,
+    Product
 )
 from app.utils import generate_new_account_email, send_email
 
@@ -69,6 +72,10 @@ def create_user(*, session: SessionDep, user_in: UserCreate) -> Any:
         )
 
     user = crud.create_user(session=session, user_create=user_in)
+    
+    # Create root folders for new user
+    from app.api.utils.folder_utils import ensure_root_folders
+    ensure_root_folders(session, user.id)
 
     access_token_expires = timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
     access_token=security.create_access_token(
@@ -134,6 +141,10 @@ def read_user_me(session: SessionDep, current_user: CurrentUser) -> Any:
     """
     Get current user with their teams.
     """
+    # Ensure user has root folders (for existing users)
+    from app.api.utils.folder_utils import ensure_root_folders
+    ensure_root_folders(session, current_user.id)
+    
     # Get team memberships for the current user
     statement = select(Team, TeamMembership).join(
         TeamMembership, Team.id == TeamMembership.team_id
@@ -146,6 +157,17 @@ def read_user_me(session: SessionDep, current_user: CurrentUser) -> Any:
     
     # Check if user has filled in survey
     user_dict["is_survey_completed"] = current_user.survey is not None
+
+    # Get the most recent product interest for this user
+    product_interest_statement = (
+        select(ProductInterest)
+        .where(ProductInterest.user_id == current_user.id)
+        .order_by(ProductInterest.interested_at.desc())
+        .limit(1)
+    )
+    most_recent_interest = session.exec(product_interest_statement).first()
+    user_dict["interested_product_id"] = most_recent_interest.product_id if most_recent_interest else None
+    
     
     # Convert teams to TeamPublic format and add to user dict
     teams = []
@@ -198,6 +220,10 @@ def register_user(session: SessionDep, user_in: UserRegister) -> Any:
         )
     user_create = UserCreate(**user_in.dict())
     user = crud.create_user(session=session, user_create=user_create)
+    
+    # Create root folders for new user
+    from app.api.utils.folder_utils import ensure_root_folders
+    ensure_root_folders(session, user.id)
     
     access_token_expires = timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
     access_token=security.create_access_token(
@@ -415,3 +441,31 @@ def search_user(session: SessionDep, username: str) -> Any:
     if not user:
         raise HTTPException(status_code=404, detail="User not found")
     return user
+
+
+@router.patch("/me/product", response_model=Message)
+def express_product_interest(
+    session: SessionDep, 
+    current_user: CurrentUser, 
+    product_request: ProductInterestCreate
+) -> Any:
+    """
+    Record user interest in a product (fakedoor for product purchases).
+    This endpoint captures user intent to upgrade and sends a notification email.
+    """
+    # Verify the product exists
+    product = session.get(Product, product_request.product_id)
+    if not product:
+        raise HTTPException(status_code=404, detail="Product not found")
+    
+    # Create product interest record
+    product_interest = ProductInterest(
+        user_id=current_user.id,
+        product_id=product_request.product_id
+    )
+    
+    session.add(product_interest)
+    session.commit()
+    session.refresh(product_interest)
+    
+    return Message(message=f"Interest in {product.name} recorded successfully. We'll be in touch soon!")
