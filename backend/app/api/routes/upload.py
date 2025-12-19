@@ -290,14 +290,31 @@ async def complete_video_upload(
             video_trim_end = -1.0
             # Use the overall skip_processing flag for the single video
             skip_processing = request_data.skip_processing
+            # Determine video type based on duration: > 1 min = SOURCE, otherwise CLIP
+            if request_data.original_video_duration and request_data.original_video_duration > 60:
+                single_video_type = VideoType.SOURCE
+            else:
+                single_video_type = VideoType.CLIP
         
-        # Prepare video_data_to_load and processing status based on each clip's skip_processing flag
-        video_data_to_load = get_video_data_to_load(skip_processing)
-        video_processing_status_dict = get_video_processing_status(skip_processing)
+        # Prepare video_data_to_load and processing status
+        # For trimming mode: always use clip settings (with skip_processing flag)
+        # For single video mode: use source or clip settings based on video type
+        if has_trimming:
+            # Trimming mode: clips use standard processing status
+            video_data_to_load = get_video_data_to_load(skip_processing)
+            video_processing_status_dict = get_video_processing_status(skip_processing)
+        elif single_video_type == VideoType.SOURCE:
+            # Single SOURCE video: use source video settings (no AI processing)
+            video_data_to_load = get_source_video_data_to_load()
+            video_processing_status_dict = get_source_video_processing_status()
+        else:
+            # Single CLIP video: use standard clip settings
+            video_data_to_load = get_video_data_to_load(skip_processing)
+            video_processing_status_dict = get_video_processing_status(skip_processing)
         
         # Create video record in database
-        # Note: Individual videos are always CLIPs (for editing)
-        # Only when trimming do we also create a SOURCE parent
+        # For trimming mode: clips are always CLIPs (with a SOURCE parent)
+        # For single video mode: type based on duration (> 1 min = SOURCE, otherwise CLIP)
         video_in = VideoCreate(
             title=video_name,
             video_name_extension=request_data.file_ext,
@@ -305,7 +322,7 @@ async def complete_video_upload(
             user_id=current_user.id,
             video_upload_dt=datetime.now(),
             project_id=request_data.project_id,
-            video_type=VideoType.CLIP,  # All editable videos are CLIPs
+            video_type=VideoType.CLIP if has_trimming else single_video_type,
             sport_type=request_data.sports_type,  # Sport type
             tags=video_tags,
             parent_video_id=source_video_db_id if has_trimming else None,  # Link to source if trimming
@@ -373,7 +390,8 @@ async def complete_video_upload(
                 'video_trim_start': -1.0,
                 'video_trim_end': -1.0,
                 'sports_type': request_data.sports_type,
-                'skip_processing': '1' if request_data.skip_processing else '0'
+                'skip_processing': '1' if request_data.skip_processing else '0',
+                'video_type': single_video_type.value  # Pass video type to worker (source or clip)
             }
         
         pre_check_response = requests.get(pre_check_url, params=params)
