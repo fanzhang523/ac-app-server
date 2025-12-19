@@ -2,7 +2,9 @@
 
 ## Overview
 
-This document describes the OAuth implementation for Athleo.ai, specifically focusing on TikTok OAuth with magic link email verification.
+This document describes the OAuth implementation for Athleo.ai, supporting multiple OAuth providers:
+- **Google OAuth** - Direct authentication with verified email
+- **TikTok OAuth** - Authentication with magic link email verification
 
 ## Architecture
 
@@ -30,7 +32,11 @@ This document describes the OAuth implementation for Athleo.ai, specifically foc
 Add to `.env`:
 
 ```bash
-# OAuth Configuration
+# OAuth Configuration - Google
+GOOGLE_CLIENT_ID=your_google_client_id
+GOOGLE_CLIENT_SECRET=your_google_client_secret
+
+# OAuth Configuration - TikTok
 TIKTOK_CLIENT_KEY=your_client_key
 TIKTOK_CLIENT_SECRET=your_client_secret
 
@@ -77,6 +83,31 @@ EMAILS_FROM_EMAIL=noreply@athleo.ai
    - SMTP: localhost:1025
 
 ## API Endpoints
+
+### POST `/api/v1/auth/oauth/google`
+Exchange Google authorization code for token. Google provides verified email, so no magic link is needed.
+
+**Request:**
+```json
+{
+  "code": "auth_code_from_google",
+  "redirect_uri": "https://frontend/auth/callback",
+  "state": "csrf_state_token"
+}
+```
+
+**Response:**
+```json
+{
+  "access_token": "jwt_token",
+  "token_type": "bearer"
+}
+```
+
+**Error Responses:**
+- `400 Bad Request`: Invalid state parameter (CSRF protection)
+- `401 Unauthorized`: Failed to exchange code or get user info
+- `500 Internal Server Error`: Google OAuth not configured
 
 ### POST `/api/v1/auth/oauth/tiktok`
 Exchange TikTok authorization code for token.
@@ -143,27 +174,48 @@ Verify magic link token.
 
 ### Key Components
 
-1. **OAuthCallback** (`/auth/callback`)
+1. **GoogleLoginButton** (`/components/auth/GoogleLoginButton.tsx`)
+   - Initiates Google OAuth flow
+   - Styled with Google branding
+
+2. **TikTokLoginButton** (`/components/auth/TikTokLoginButton.tsx`)
+   - Initiates TikTok OAuth flow
+   - Styled with TikTok branding
+
+3. **OAuthCallback** (`/auth/callback`)
    - Handles OAuth provider callbacks
-   - Shows email capture form when needed
+   - Detects provider from stored state
+   - Shows email capture form when needed (TikTok)
    - Displays loading animation
 
-2. **OAuthVerify** (`/auth/oauth/verify`)
-   - Handles magic link clicks
+4. **OAuthVerify** (`/auth/oauth/verify`)
+   - Handles magic link clicks (TikTok flow)
    - Exchanges magic token for access token
    - Redirects to dashboard
 
 ### OAuth Service Functions
 
 ```typescript
-// Build OAuth URL
+// Build Google OAuth URL
+const authUrl = await buildGoogleAuthUrl();
+
+// Build TikTok OAuth URL
 const authUrl = await buildTikTokAuthUrl();
 
-// Exchange code for token
-const token = await exchangeCodeForToken(provider, code, codeVerifier);
+// Exchange code for token (works for both providers)
+const token = await exchangeCodeForToken(provider, code, codeVerifier, state);
 
-// Submit email for magic link
+// Submit email for magic link (TikTok only)
 const result = await submitOAuthEmail(email, tempToken);
+```
+
+### Frontend Environment Variables
+
+Add to `.env`:
+```bash
+VITE_GOOGLE_CLIENT_ID=your_google_client_id
+VITE_TIKTOK_CLIENT_KEY=your_tiktok_client_key
+VITE_TIKTOK_REDIRECT_URI=http://localhost:5173/auth/callback
 ```
 
 ## Database Schema
@@ -175,14 +227,20 @@ Added OAuth fields to user table:
 
 ## Security Considerations
 
-1. **CSRF Protection**: State parameter validates OAuth responses
+1. **CSRF Protection**: 
+   - State parameter validates OAuth responses
+   - JWT-based state tokens with 10-minute expiration
+   - Provider validation in state payload
 2. **PKCE Support**: Ready for providers that require it
-3. **Magic Link Security**: 
+3. **Magic Link Security** (TikTok): 
    - JWT tokens with 1-hour expiration
    - One-time use enforcement
    - Email ownership verification
-4. **Account Linking**: Prevents duplicate accounts
+4. **Account Linking**: 
+   - Prevents duplicate accounts
+   - Blocks linking to accounts with different OAuth provider
 5. **HTTPS Required**: All OAuth flows use HTTPS
+6. **Data Minimization**: Only stores email, name, avatar_url, provider, provider_id
 
 ## Testing
 

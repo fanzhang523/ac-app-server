@@ -148,5 +148,9 @@ class Settings(BaseSettings):
     # OAuth settings
     TIKTOK_CLIENT_KEY: str | None = None
     TIKTOK_CLIENT_SECRET: str | None = None
+    
+    # Google OAuth settings
+    GOOGLE_CLIENT_ID: str | None = None
+    GOOGLE_CLIENT_SECRET: str | None = None
 
 settings = Settings()  # type: ignore
