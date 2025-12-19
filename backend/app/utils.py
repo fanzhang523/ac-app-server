@@ -60,9 +60,15 @@ def send_email(
 def generate_test_email(email_to: str) -> EmailData:
     project_name = settings.PROJECT_NAME
     subject = f"{project_name} - Test email"
+    assets_base_url = "https://athleo-storage-erg8e3gecfa0fpcf.z01.azurefd.net/share/EMAIL_ASSETS"
     html_content = render_email_template(
         template_name="test_email.html",
-        context={"project_name": settings.PROJECT_NAME, "email": email_to},
+        context={
+            "project_name": settings.PROJECT_NAME,
+            "email": email_to,
+            "banner_image_url": f"{assets_base_url}/banner.png",
+            "logo_image_url": f"{assets_base_url}/logo.png",
+        },
     )
     return EmailData(html_content=html_content, subject=subject)
 
@@ -71,6 +77,7 @@ def generate_reset_password_email(email_to: str, email: str, token: str) -> Emai
     project_name = settings.PROJECT_NAME
     subject = f"{project_name} - Password recovery for user {email}"
     link = f"https://creator.athleo.ai/reset-password?token={token}"
+    assets_base_url = "https://athleo-storage-erg8e3gecfa0fpcf.z01.azurefd.net/share/EMAIL_ASSETS"
     html_content = render_email_template(
         template_name="reset_password.html",
         context={
@@ -79,6 +86,8 @@ def generate_reset_password_email(email_to: str, email: str, token: str) -> Emai
             "email": email_to,
             "valid_hours": settings.EMAIL_RESET_TOKEN_EXPIRE_HOURS,
             "link": link,
+            "banner_image_url": f"{assets_base_url}/banner.png",
+            "logo_image_url": f"{assets_base_url}/logo.png",
         },
     )
     return EmailData(html_content=html_content, subject=subject)
@@ -89,6 +98,7 @@ def generate_new_account_email(
 ) -> EmailData:
     project_name = settings.PROJECT_NAME
     subject = f"{project_name} - New account for user {username}"
+    assets_base_url = "https://athleo-storage-erg8e3gecfa0fpcf.z01.azurefd.net/share/EMAIL_ASSETS"
     html_content = render_email_template(
         template_name="new_account.html",
         context={
@@ -96,18 +106,18 @@ def generate_new_account_email(
             "username": username,
             "email": email_to,
             "verification_link": verification_link,
+            "banner_image_url": f"{assets_base_url}/banner.png",
+            "logo_image_url": f"{assets_base_url}/logo.png",
         },
     )
     return EmailData(html_content=html_content, subject=subject)
 
 def generate_temp_password_email(
-    email_to: str, 
-    username: str, 
-    temp_password: str, 
-    login_link: str
+    email_to: str, username: str, temp_password: str, login_link: str
 ) -> EmailData:
     project_name = settings.PROJECT_NAME
     subject = f"{project_name} - Temporary password for user {username}"
+    assets_base_url = "https://athleo-storage-erg8e3gecfa0fpcf.z01.azurefd.net/share/EMAIL_ASSETS"
     html_content = render_email_template(
         template_name="temp_password.html",
         context={
@@ -116,6 +126,45 @@ def generate_temp_password_email(
             "email": email_to,
             "temp_password": temp_password,
             "login_link": login_link,
+            "banner_image_url": f"{assets_base_url}/banner.png",
+            "logo_image_url": f"{assets_base_url}/logo.png",
+        },
+    )
+    return EmailData(html_content=html_content, subject=subject)
+
+
+def generate_upload_complete_email(
+    email_to: str,
+    username: str,
+    editor_url: str,
+    upload_timestamp: str,
+) -> EmailData:
+    project_name = settings.PROJECT_NAME
+    subject = f"{project_name} - Your footage is ready!"
+
+    # Define default assets and links (you should host these on a CDN)
+    # For now, these are set to placeholders or example URLs
+    assets_base_url = "https://athleo-storage-erg8e3gecfa0fpcf.z01.azurefd.net/share/EMAIL_ASSETS"  # Replace with your actual CDN/hosting URL
+
+    html_content = render_email_template(
+        template_name="upload_complete.html",
+        context={
+            "project_name": project_name,
+            "user_name": username,
+            "desktop_editor_url": editor_url,
+            "upload_timestamp": upload_timestamp,
+            "banner_link_url": "https://athleo.ai",
+            "banner_image_url": f"{assets_base_url}/banner.png",
+            "athlete_image_url": f"{assets_base_url}/athlete.jpg",
+            "parent_image_url": f"{assets_base_url}/parent.jpg",
+            "coach_image_url": f"{assets_base_url}/coach.jpg",
+            "logo_image_url": f"{assets_base_url}/logo.png",
+            "quote_overlay_label_1": "Elite Athlete",
+            "quote_text_1": "Athleo helped me get recruited by showing my best plays clearly.",
+            "quote_overlay_label_2": "Sports Parent",
+            "quote_text_2": "I can finally make highlight reels for my son without spending hours editing.",
+            "quote_overlay_label_3": "Head Coach",
+            "quote_text_3": "The automated tracking makes it so much easier to review game tape.",
         },
     )
     return EmailData(html_content=html_content, subject=subject)

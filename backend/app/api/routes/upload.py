@@ -27,7 +27,12 @@ from app.api.utils.upload_utils import (
 from app.tools.azure import upload_file_to_blob_storage, upload_audio_to_blob_storage, get_audio_content_type, generate_upload_sas_url
 from app.tools.queue_service import get_queue_service, QueueType
 from app.models import Video, VideoCreate, UploadPublic, UploadBase, VideoUpdate, UserRegister, ProcessingStatus, ProgressPublic, AudioCreate, VideoType
-from app.utils import download_video_from_url, generate_temp_password_email, send_email
+from app.utils import (
+    download_video_from_url, 
+    generate_temp_password_email, 
+    generate_upload_complete_email,
+    send_email
+)
 from app.core.config import settings
 from app.core.db import engine
 from app import crud
@@ -1154,3 +1159,34 @@ def apply_processing_to_video(
             }
         )
 
+@router.post("/send-upload-complete-email")
+def send_upload_complete_email_api(
+    *,
+    session: SessionDep,
+    current_user: CurrentUser,
+) -> Any:
+    """
+    Trigger the upload complete email for the current authenticated user using current timestamp.
+    """
+    # Obtain information directly from current_user
+    target_email = current_user.email
+    username = current_user.full_name or current_user.email
+    
+    # Construction information
+    editor_url = "https://creator.athleo.ai"
+    upload_timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+    
+    email_data = generate_upload_complete_email(
+        email_to=target_email,
+        username=username,
+        editor_url=editor_url,
+        upload_timestamp=upload_timestamp
+    )
+    
+    send_email(
+        email_to=target_email,
+        subject=email_data.subject,
+        html_content=email_data.html_content
+    )
+    
+    return {"status": "success", "message": f"Email sent to {target_email}"}

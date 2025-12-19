@@ -1,0 +1,228 @@
+<!doctype html>
+<html>
+
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Upload Complete</title>
+</head>
+
+<body style="margin:0;padding:0;background:#f6f7f9;;font-family:Nunito, Inter, ui-sans-serif, -apple-system;">
+  <!-- Preheader (hidden) -->
+  <div style="display:none;max-height:0;overflow:hidden;opacity:0;">
+    Your upload is complete—jump into the desktop editor to turn it into a polished highlight in minutes.
+  </div>
+
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0"
+    style="background:#f6f7f9;font-family:Nunito, Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, 'SF Pro Display', 'Segoe UI', Roboto, Helvetica, Arial, sans-serif;">
+    <tr>
+      <td align="center" style="padding:24px 12px;">
+        <table role="presentation" width="600" cellpadding="0" cellspacing="0"
+          style="width:600px;max-width:600px;background:#ffffff;border-radius:12px;overflow:hidden;">
+
+          <!-- Top Banner -->
+          <tr>
+            <td style="padding:0;">
+              <a href="{{ banner_link_url }}" style="text-decoration:none;display:block;">
+                <img src="{{ banner_image_url }}" width="600" alt="{{ project_name }}"
+                  style="display:block;border:0;outline:none;text-decoration:none;width:100%;max-width:600px;height:auto;" />
+              </a>
+            </td>
+          </tr>
+
+          <!-- Header (Logo + Brand) -->
+          <tr>
+            <td style="padding:14px 1px;">
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0">
+                <tr>
+                  <td valign="middle" align="left" style="padding-left:20px;">
+                    <!-- (empty by your current version) -->
+                  </td>
+                </tr>
+              </table>
+            </td>
+          </tr>
+
+          <!-- Hero -->
+          <tr>
+            <td style="padding:0 24px 16px 24px;">
+              <h1 style="margin:0 0 10px 0;
+                           font-size:28px;line-height:1.15;
+                           color:#111827;font-weight:800;letter-spacing:-0.3px;">
+                Your Footage Is Ready—Let’s Make It Pop
+              </h1>
+
+              <p style="margin:0 0 12px 0;font-size:15px;line-height:1.6;color:#374151;font-weight:500;">
+                Hi <strong style="font-weight:800;color:#111827;">{{ user_name }}</strong>,
+              </p>
+
+              <p style="margin:0 0 10px 0;font-size:15px;line-height:1.7;color:#374151;">
+                Great news—your upload is complete and ready in
+                <strong style="font-weight:800;color:#111827;">{{ project_name }}</strong>.
+              </p>
+
+              <p style="margin:0 0 14px 0;font-size:15px;line-height:1.7;color:#374151;">
+                Open the Desktop Editor to turn your raw game footage into a <strong
+                  style="font-weight:800;color:#111827;">pro-level highlight</strong> in minutes:
+              </p>
+
+              <ul style="margin:0 0 16px 0;padding-left:18px;font-size:15px;line-height:1.7;color:#374151;">
+                <li><strong style="font-weight:800;color:#111827;">Quick edits</strong> — cut and combine clips fast
+                </li>
+                <li><strong style="font-weight:800;color:#111827;">Make plays obvious</strong> — add spotlights,
+                  automatic player tracking, and quick on-screen sketches</li>
+                <li><strong style="font-weight:800;color:#111827;">One-click share</strong> — export and send to
+                  coaches, teams, and socials</li>
+              </ul>
+
+              <!-- Primary CTA -->
+              <table role="presentation" cellpadding="0" cellspacing="0" style="margin:0 0 10px 0;">
+                <tr>
+                  <td style="background:#f8712c;border-radius:12px;">
+                    <a href="{{ desktop_editor_url }}"
+                      style="display:inline-block;padding:12px 18px;
+                                color:#ffffff;text-decoration:none;font-size:15px;font-weight:800;letter-spacing:0.1px;">
+                      Open Desktop Editor
+                    </a>
+                  </td>
+                </tr>
+              </table>
+
+              <p style="margin:0;font-size:12px;line-height:1.6;color:#6b7280;font-weight:500;">
+                Upload completed at: {{ upload_timestamp }}
+              </p>
+            </td>
+          </tr>
+
+          <!-- Social Proof -->
+          <tr>
+            <td style="padding:0 24px 24px 24px;">
+              <div style="font-size:14px;font-weight:800;color:#111827;margin-bottom:15px;letter-spacing:-0.1px;">
+                Why athletes (and families) love {{ project_name }}
+              </div>
+
+              <!-- Card 1 -->
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0"
+                style="margin-bottom:12px;background:#f3f4f6;border-radius:14px;overflow:hidden;">
+                <tr>
+                  <td valign="top" width="160" style="padding:0;">
+                    <div style="width:160px;height:110px;
+                               background-image:url('{{ athlete_image_url }}');
+                               background-size:cover;background-position:center;
+                               border-radius:14px 0 0 14px;overflow:hidden;">
+                      <div
+                        style="width:160px;height:110px;
+                                    background:linear-gradient(135deg, rgba(255,255,255,0.5) 0%, rgba(255,255,255,0.2) 35%, rgba(0,0,0,0.10) 100%);">
+                        <div style="padding:10px 10px 8px 10px;
+                                      font-size:11px;line-height:1.2;
+                                      color:#ffffff;font-weight:800;
+                                      text-shadow:0 1px 2px rgba(0,0,0,0.35);
+                                      margin-top:68px;">
+                          <i>{{ quote_overlay_label_1 }}</i>
+                        </div>
+                      </div>
+                    </div>
+
+                    <!--[if mso]>
+                      <img src="{{ athlete_image_url }}" width="160" height="110" alt="" style="display:block;border:0;outline:none;text-decoration:none;" />
+                      <![endif]-->
+                  </td>
+
+                  <td valign="middle" style="padding:14px 14px 14px 14px;">
+                    <p style="margin:0;font-size:14px;line-height:1.7;color:#111827;font-weight:600;">
+                      “{{ quote_text_1 }}”
+                    </p>
+                  </td>
+                </tr>
+              </table>
+
+              <!-- Card 2 -->
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0"
+                style="margin-bottom:12px;background:#f3f4f6;border-radius:14px;overflow:hidden;">
+                <tr>
+                  <td valign="top" width="160" style="padding:0;">
+                    <div style="width:160px;height:110px;
+                               background-image:url('{{ parent_image_url }}');
+                               background-size:cover;background-position:center;
+                               border-radius:14px 0 0 14px;overflow:hidden;">
+                      <div
+                        style="width:160px;height:110px;
+                                    background:linear-gradient(135deg, rgba(255,255,255,0.5) 0%, rgba(255,255,255,0.2) 35%, rgba(0,0,0,0.10) 100%);">
+                        <div style="padding:10px 10px 8px 10px;
+                                      font-size:11px;line-height:1.2;
+                                      color:#ffffff;font-weight:800;
+                                      text-shadow:0 1px 2px rgba(0,0,0,0.35);
+                                      margin-top:68px;">
+                          <i>{{ quote_overlay_label_2 }}</i>
+                        </div>
+                      </div>
+                    </div>
+
+                    <!--[if mso]>
+                      <img src="{{ parent_image_url }}" width="160" height="110" alt="" style="display:block;border:0;outline:none;text-decoration:none;" />
+                      <![endif]-->
+                  </td>
+
+                  <td valign="middle" style="padding:14px 14px 14px 14px;">
+                    <p style="margin:0;font-size:14px;line-height:1.7;color:#111827;font-weight:600;">
+                      “{{ quote_text_2 }}”
+                    </p>
+                  </td>
+                </tr>
+              </table>
+
+              <!-- Card 3 -->
+              <table role="presentation" width="100%" cellpadding="0" cellspacing="0"
+                style="background:#f3f4f6;border-radius:14px;overflow:hidden;">
+                <tr>
+                  <td valign="top" width="160" style="padding:0;">
+                    <div style="width:160px;height:110px;
+                               background-image:url('{{ coach_image_url }}');
+                               background-size:cover;background-position:center;
+                               border-radius:14px 0 0 14px;overflow:hidden;">
+                      <div
+                        style="width:160px;height:110px;
+                                    background:linear-gradient(135deg, rgba(255,255,255,0.5) 0%, rgba(255,255,255,0.2) 35%, rgba(0,0,0,0.10) 100%);">
+                        <div style="padding:10px 10px 8px 10px;
+                                      font-size:11px;line-height:1.2;
+                                      color:#ffffff;font-weight:800;
+                                      text-shadow:0 1px 2px rgba(0,0,0,0.35);
+                                      margin-top:68px;">
+                          <i>{{ quote_overlay_label_3 }}</i>
+                        </div>
+                      </div>
+                    </div>
+
+                    <!--[if mso]>
+                      <img src="{{ coach_image_url }}" width="160" height="110" alt="" style="display:block;border:0;outline:none;text-decoration:none;" />
+                      <![endif]-->
+                  </td>
+
+                  <td valign="middle" style="padding:14px 14px 14px 14px;">
+                    <p style="margin:0;font-size:14px;line-height:1.7;color:#111827;font-weight:600;">
+                      “{{ quote_text_3 }}”
+                    </p>
+                  </td>
+                </tr>
+              </table>
+
+            </td>
+          </tr>
+
+
+          <!-- Footer -->
+          <tr>
+            <td style="padding:18px 24px;background:#fafafa;text-align:left;">
+              <a href="https://athleo.ai" style="text-decoration:none;display:inline-block;" target="_blank">
+                <img src="{{ logo_image_url }}" width="120" alt="{{ project_name }}"
+                  style="display:block;border:0;outline:none;text-decoration:none;height:auto;" />
+              </a>
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+
+</html>
