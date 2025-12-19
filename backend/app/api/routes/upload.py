@@ -24,7 +24,7 @@ from app.api.utils.upload_utils import (
     get_source_video_data_to_load,
     get_source_video_processing_status
 )
-from app.tools.azure import upload_file_to_blob_storage, upload_audio_to_blob_storage, get_audio_content_type, generate_upload_sas_url
+from app.tools.azure import upload_file_to_blob_storage, upload_audio_to_blob_storage, get_audio_content_type, generate_upload_sas_url, copy_blob_from_url, stream_upload_from_url
 from app.tools.queue_service import get_queue_service, QueueType
 from app.models import Video, VideoCreate, UploadPublic, UploadBase, VideoUpdate, UserRegister, ProcessingStatus, ProgressPublic, AudioCreate, VideoType
 from app.utils import (
@@ -1174,13 +1174,11 @@ def send_upload_complete_email_api(
     
     # Construction information
     editor_url = "https://creator.athleo.ai"
-    upload_timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     
     email_data = generate_upload_complete_email(
         email_to=target_email,
         username=username,
         editor_url=editor_url,
-        upload_timestamp=upload_timestamp
     )
     
     send_email(

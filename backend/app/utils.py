@@ -137,7 +137,6 @@ def generate_upload_complete_email(
     email_to: str,
     username: str,
     editor_url: str,
-    upload_timestamp: str,
 ) -> EmailData:
     project_name = settings.PROJECT_NAME
     subject = f"{project_name} - Your footage is ready!"
@@ -152,7 +151,6 @@ def generate_upload_complete_email(
             "project_name": project_name,
             "user_name": username,
             "desktop_editor_url": editor_url,
-            "upload_timestamp": upload_timestamp,
             "banner_link_url": "https://athleo.ai",
             "banner_image_url": f"{assets_base_url}/banner.png",
             "athlete_image_url": f"{assets_base_url}/athlete.jpg",
@@ -210,7 +208,7 @@ async def download_video_from_url(url: str) -> Tuple[UploadFile, int]:
             return None, -2
         
         content_size = int(response.headers.get('Content-Length', len(response.content)))
-        if content_size > 50 * 1024 * 1024:  # 50MB limit
+        if content_size > 300 * 1024 * 1024:  # 300MB limit
             return None, -3
 
         filename = 'downloaded-video.mp4'
