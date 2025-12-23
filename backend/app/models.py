@@ -106,9 +106,16 @@ class UserBase(SQLModel):
     is_rated: bool | None = Field(default=False)
     selected_sports_type: str | None = Field(default=None)
     api_key: str | None = Field(default=None)
+    oauth_provider: str | None = Field(default=None, max_length=50)
+    oauth_provider_id: str | None = Field(default=None, max_length=255, index=True)
+    avatar_url: str | None = Field(default=None)
 
 class UserCreate(UserBase):
     password: str = password_field
+
+class UserCreateOAuth(UserBase):
+    """User creation model for OAuth users - no password required"""
+    pass
 
 class UserRegister(SQLModel):
     email: EmailStr = email_field

@@ -1,0 +1,17 @@
+version: '3.8'
+
+services:
+  mailhog:
+    image: mailhog/mailhog:latest
+    container_name: athleo-mailhog
+    ports:
+      - "1025:1025"  # SMTP server
+      - "8025:8025"  # Web UI
+    networks:
+      - athleo-network
+    restart: unless-stopped
+
+networks:
+  athleo-network:
+    external: true
+    name: athleo-network

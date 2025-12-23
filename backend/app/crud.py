@@ -4,7 +4,7 @@ from typing import Any
 from sqlmodel import Session, select
 
 from app.core.security import get_password_hash, verify_password
-from app.models import Item, ItemCreate, User, UserCreate, UserUpdate, Video, VideoCreate
+from app.models import Item, ItemCreate, User, UserCreate, UserUpdate, Video, VideoCreate, UserCreateOAuth
 
 
 def create_user(*, session: Session, user_create: UserCreate) -> User:
@@ -67,3 +67,35 @@ def create_video(*, session: Session, video_in: VideoCreate, owner_id: int) -> V
     session.commit()
     session.refresh(db_video)
     return db_video
+
+
+def get_user_by_oauth_provider(
+    *, session: Session, provider: str, provider_id: str
+) -> User | None:
+    """Get user by OAuth provider and provider ID"""
+    statement = select(User).where(
+        User.oauth_provider == provider,
+        User.oauth_provider_id == provider_id
+    )
+    result = session.exec(statement)
+    return result.first()
+
+
+def create_user_oauth(*, session: Session, user_create: UserCreateOAuth) -> User:
+    """Create a new user from OAuth provider data"""
+    # Generate a random password for OAuth users (they won't use it)
+    import secrets
+    random_password = secrets.token_urlsafe(32)
+    
+    db_obj = User.model_validate(
+        user_create, 
+        update={
+            "hashed_password": get_password_hash(random_password),
+            "signup_dt": datetime.now(),
+            "is_verified": True  # OAuth users are pre-verified
+        }
+    )
+    session.add(db_obj)
+    session.commit()
+    session.refresh(db_obj)
+    return db_obj

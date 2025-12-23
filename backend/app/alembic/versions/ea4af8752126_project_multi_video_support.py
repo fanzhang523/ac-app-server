@@ -26,7 +26,7 @@ def upgrade():
     sa.ForeignKeyConstraint(['video_id'], ['video.id'], ),
     sa.PrimaryKeyConstraint('project_id', 'video_id')
     )
-    op.drop_table('combined_activity')
+    # op.drop_table('combined_activity')  # Table doesn't exist in fresh install
     op.add_column('video', sa.Column('video_metadata', sa.JSON(), nullable=True))
     op.drop_constraint('video_project_id_fkey', 'video', type_='foreignkey')
     op.drop_column('video', 'project_id')

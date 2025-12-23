@@ -38,6 +38,10 @@ def send_email(
     subject: str = "",
     html_content: str = "",
 ) -> None:
+    if not settings.emails_enabled:
+        logging.error("Emails not enabled! SMTP_HOST and EMAILS_FROM_EMAIL must be set.")
+        raise Exception("no provided configuration for email variables")
+    
     assert settings.emails_enabled, "no provided configuration for email variables"
     message = emails.Message(
         subject=subject,
