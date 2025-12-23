@@ -329,7 +329,8 @@ def stream_upload_from_url(
     container_name: str = settings.AZURE_STORAGE_CONTAINER_NAME,
     content_type: str = "video/mp4",
     chunk_size: int = 4 * 1024 * 1024,  # 4MB chunks
-    max_size_bytes: int = 300 * 1024 * 1024  # 300MB limit
+    max_size_bytes: int = 300 * 1024 * 1024,  # 300MB limit
+    progress_callback: Optional[callable] = None  # Callback for progress updates: (bytes_uploaded, total_bytes, percentage)
 ) -> dict:
     """
     Stream upload from a URL to Azure Blob Storage.
@@ -345,6 +346,7 @@ def stream_upload_from_url(
     - content_type: Content type for the blob
     - chunk_size: Size of chunks to stream (default 4MB)
     - max_size_bytes: Maximum file size allowed
+    - progress_callback: Optional callback function(bytes_uploaded, total_bytes, percentage) for progress updates
     
     Returns:
     - dict with 'success', 'size_bytes', 'filename', and optionally 'error'
@@ -387,14 +389,30 @@ def stream_upload_from_url(
                     filename = part.split('=')[1].strip().strip('"')
                     break
         
-        # Create a generator that yields chunks from the response
+        # Track progress during download/upload
+        total_downloaded = 0
+        last_progress_report = 0
+        
+        # Create a generator that yields chunks from the response with progress tracking
         def chunk_generator():
-            total_size = 0
+            nonlocal total_downloaded, last_progress_report
             for chunk in response.iter_content(chunk_size=chunk_size):
                 if chunk:
-                    total_size += len(chunk)
-                    if total_size > max_size_bytes:
+                    total_downloaded += len(chunk)
+                    if total_downloaded > max_size_bytes:
                         raise ValueError(f'File exceeds max size of {max_size_bytes} bytes')
+                    
+                    # Report progress if callback provided (every 5% or so to avoid spam)
+                    if progress_callback and content_length > 0:
+                        percentage = (total_downloaded / content_length) * 100
+                        # Report every 5% progress
+                        if percentage - last_progress_report >= 5 or percentage >= 100:
+                            try:
+                                progress_callback(total_downloaded, content_length, min(percentage, 100))
+                                last_progress_report = percentage
+                            except Exception as e:
+                                logger.warning(f"Progress callback error: {e}")
+                    
                     yield chunk
         
         # Upload using the streaming generator
@@ -409,6 +427,13 @@ def stream_upload_from_url(
         # Get final blob size
         props = blob_client.get_blob_properties()
         final_size = props.size
+        
+        # Report 100% completion
+        if progress_callback:
+            try:
+                progress_callback(final_size, final_size, 100)
+            except Exception as e:
+                logger.warning(f"Progress callback error on completion: {e}")
         
         logger.info(f"Stream upload completed - blob: {blob_path}, size: {final_size}")
         return {
@@ -431,14 +456,13 @@ def smart_upload_from_url(
     container_name: str = settings.AZURE_STORAGE_CONTAINER_NAME,
     content_type: str = "video/mp4",
     chunk_size: int = 4 * 1024 * 1024,
-    max_size_bytes: int = 300 * 1024 * 1024
+    max_size_bytes: int = 300 * 1024 * 1024,
+    progress_callback: Optional[callable] = None  # Callback for progress updates
 ) -> dict:
     """
-    Smart upload from URL to Azure Blob Storage with automatic fallback.
+    Upload from URL to Azure Blob Storage using streaming with progress tracking.
     
-    Tries methods in order:
-    1. copy_blob_from_url (server-side copy, zero bandwidth)
-    2. stream_upload_from_url (streaming, minimal memory)
+    Uses stream_upload_from_url which supports real-time progress callbacks.
     
     Parameters:
     - source_url: The URL to upload from
@@ -447,41 +471,28 @@ def smart_upload_from_url(
     - content_type: Content type for the blob
     - chunk_size: Size of chunks for streaming (default 4MB)
     - max_size_bytes: Maximum file size allowed (default 300MB)
+    - progress_callback: Optional callback function(bytes_uploaded, total_bytes, percentage) for progress updates
     
     Returns:
-    - dict with 'success', and optionally 'copy_status', 'size_bytes', 'filename', 'error'
+    - dict with 'success', 'size_bytes', 'filename', and optionally 'error'
     """
-    logger.info(f"Starting smart upload from URL to blob: {blob_path}")
+    logger.info(f"Starting stream upload from URL to blob: {blob_path}")
     
-    # Method 1: Try Azure server-side copy first (fastest, zero bandwidth)
-    logger.info(f"Attempting Azure server-side copy from URL")
-    copy_result = copy_blob_from_url(
-        source_url=source_url,
-        blob_path=blob_path,
-        container_name=container_name,
-        content_type=content_type,
-        timeout_seconds=300
-    )
-    
-    if copy_result['success']:
-        logger.info(f"Azure server-side copy succeeded - blob: {blob_path}")
-        return copy_result
-    
-    # Method 2: Fallback to streaming upload (data passes through server)
-    logger.warning(f"Azure copy failed ({copy_result.get('error')}), falling back to stream upload")
+    # Use streaming upload for progress tracking support
     stream_result = stream_upload_from_url(
         source_url=source_url,
         blob_path=blob_path,
         container_name=container_name,
         content_type=content_type,
         chunk_size=chunk_size,
-        max_size_bytes=max_size_bytes
+        max_size_bytes=max_size_bytes,
+        progress_callback=progress_callback
     )
     
     if stream_result['success']:
         logger.info(f"Stream upload succeeded - blob: {blob_path}")
     else:
-        logger.error(f"All upload methods failed - blob: {blob_path}")
+        logger.error(f"Stream upload failed - blob: {blob_path}, error: {stream_result.get('error')}")
     
     return stream_result
 

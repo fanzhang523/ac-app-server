@@ -295,6 +295,95 @@ class CommentSocketManager:
 # Initialize manager
 socket_manager = CommentSocketManager()
 
+
+class UploadProgressManager:
+    """Manager for emitting upload progress events via Socket.IO"""
+    
+    # Track active upload rooms: upload_id -> set of session_ids
+    upload_rooms: Dict[str, Set[str]] = {}
+    
+    @staticmethod
+    async def emit_upload_progress(upload_id: str, bytes_uploaded: int, total_bytes: int, percentage: float):
+        """Emit upload progress to all clients subscribed to this upload"""
+        await sio.emit(
+            'upload-progress',
+            {
+                'upload_id': upload_id,
+                'bytes_uploaded': bytes_uploaded,
+                'total_bytes': total_bytes,
+                'percentage': round(percentage, 1),
+                'timestamp': datetime.now().isoformat()
+            },
+            room=f"upload_{upload_id}"
+        )
+        logger.debug(f"Upload progress: {upload_id} - {percentage:.1f}%")
+    
+    @staticmethod
+    async def emit_upload_started(upload_id: str, filename: str, total_bytes: int = 0):
+        """Emit upload started event"""
+        await sio.emit(
+            'upload-started',
+            {
+                'upload_id': upload_id,
+                'filename': filename,
+                'total_bytes': total_bytes,
+                'timestamp': datetime.now().isoformat()
+            },
+            room=f"upload_{upload_id}"
+        )
+        logger.info(f"Upload started: {upload_id} - {filename}")
+    
+    @staticmethod
+    async def emit_upload_complete(upload_id: str, video_id: str, video_info: dict):
+        """Emit upload complete event with video info"""
+        await sio.emit(
+            'upload-complete',
+            {
+                'upload_id': upload_id,
+                'video_id': video_id,
+                'video_info': video_info,
+                'timestamp': datetime.now().isoformat()
+            },
+            room=f"upload_{upload_id}"
+        )
+        logger.info(f"Upload complete: {upload_id} -> video {video_id}")
+    
+    @staticmethod
+    async def emit_upload_error(upload_id: str, error: str):
+        """Emit upload error event"""
+        await sio.emit(
+            'upload-error',
+            {
+                'upload_id': upload_id,
+                'error': error,
+                'timestamp': datetime.now().isoformat()
+            },
+            room=f"upload_{upload_id}"
+        )
+        logger.error(f"Upload error: {upload_id} - {error}")
+    
+    @staticmethod
+    async def join_upload_room(sid: str, upload_id: str):
+        """Subscribe to upload progress events"""
+        await sio.enter_room(sid, f"upload_{upload_id}")
+        if upload_id not in UploadProgressManager.upload_rooms:
+            UploadProgressManager.upload_rooms[upload_id] = set()
+        UploadProgressManager.upload_rooms[upload_id].add(sid)
+        logger.info(f"Client {sid} joined upload room: {upload_id}")
+    
+    @staticmethod
+    async def leave_upload_room(sid: str, upload_id: str):
+        """Unsubscribe from upload progress events"""
+        await sio.leave_room(sid, f"upload_{upload_id}")
+        if upload_id in UploadProgressManager.upload_rooms:
+            UploadProgressManager.upload_rooms[upload_id].discard(sid)
+            if not UploadProgressManager.upload_rooms[upload_id]:
+                del UploadProgressManager.upload_rooms[upload_id]
+        logger.info(f"Client {sid} left upload room: {upload_id}")
+
+
+upload_progress_manager = UploadProgressManager()
+
 # Socket.IO event handlers
 @sio.on('connect')
 async def connect(sid, environ, auth):
@@ -357,6 +446,22 @@ async def handle_ping(sid, data):
 async def periodic_session_cleanup():
     """Run this periodically to clean up expired sessions"""
     await socket_manager.cleanup_expired_sessions()
+
+# Upload progress event handlers
+@sio.on('join-upload')
+async def join_upload(sid, data):
+    """Subscribe to upload progress for a specific upload_id"""
+    upload_id = data.get('upload_id') if isinstance(data, dict) else data
+    if upload_id:
+        await upload_progress_manager.join_upload_room(sid, upload_id)
+        await sio.emit('upload-room-joined', {'upload_id': upload_id}, room=sid)
+
+@sio.on('leave-upload')
+async def leave_upload(sid, data):
+    """Unsubscribe from upload progress"""
+    upload_id = data.get('upload_id') if isinstance(data, dict) else data
+    if upload_id:
+        await upload_progress_manager.leave_upload_room(sid, upload_id)
 
 # Add error handler for any unhandled Socket.IO errors
 @sio.on('*')

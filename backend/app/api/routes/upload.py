@@ -36,6 +36,7 @@ from app.utils import (
 from app.core.config import settings
 from app.core.db import engine
 from app import crud
+from app.socket_manager import upload_progress_manager
 
 router = APIRouter()
     
@@ -93,6 +94,13 @@ class UploadUrlRequest(BaseModel):
     target_user_email: Optional[str] = None
     video_duration: Optional[float] = None  # Duration in seconds from frontend metadata extraction
     upload_batch_id: Optional[str] = None
+    upload_id: Optional[str] = None  # Client-generated ID for socket progress tracking
+
+
+class UploadUrlAsyncResponse(BaseModel):
+    upload_id: str
+    status: str  # "started" | "error"
+    message: Optional[str] = None
 
 def create_new_user_from_email(target_user_email: str, session: SessionDep) -> CurrentUser:
     target_user = crud.get_user_by_email(
@@ -433,7 +441,7 @@ async def complete_video_upload(
     
     return UploadPublic(data=video_infos, status="success")
 
-@router.post("/videos/upload/url", response_model=UploadPublic)
+@router.post("/videos/upload/url", response_model=UploadUrlAsyncResponse)
 async def upload_video_from_url(
     background_tasks: BackgroundTasks,
     *,
@@ -442,174 +450,176 @@ async def upload_video_from_url(
     request_data: UploadUrlRequest,
 ) -> Any:
     """
-    Upload a video from a URL. Server downloads the video, uploads to blob storage,
-    creates database record, and triggers encoding/processing.
+    Upload a video from a URL with real-time progress via Socket.IO.
     
-    This is a single synchronous API that handles the entire flow.
+    Flow:
+    1. Frontend generates upload_id and subscribes to socket room: emit('join-upload', {upload_id})
+    2. Frontend calls this endpoint with the upload_id
+    3. Endpoint returns immediately with status "started"
+    4. Backend processes upload in background, emitting progress via socket:
+       - 'upload-started': {upload_id, filename, total_bytes}
+       - 'upload-progress': {upload_id, bytes_uploaded, total_bytes, percentage}
+       - 'upload-complete': {upload_id, video_id, video_info}
+       - 'upload-error': {upload_id, error}
     """
-    logger.info(f"[URL upload request received] - url: {request_data.url}")
+    upload_id = request_data.upload_id or str(uuid.uuid4())
     
-    # Handle target user email if provided
+    logger.info(f"[URL upload initiated] - upload_id: {upload_id}, url: {request_data.url}")
+    
+    # Handle target user - create if needed, before background task
+    actual_user = current_user
     if request_data.target_user_email:
-        current_user = create_new_user_from_email(request_data.target_user_email, session)
+        actual_user = create_new_user_from_email(request_data.target_user_email, session)
     
-    # Generate video ID and blob path
+    # Start background task
+    background_tasks.add_task(
+        process_url_upload_with_progress,
+        upload_id=upload_id,
+        url=request_data.url,
+        project_id=request_data.project_id,
+        sports_type=request_data.sports_type,
+        skip_processing=request_data.skip_processing,
+        video_duration=request_data.video_duration,
+        upload_batch_id=request_data.upload_batch_id,
+        user_id=actual_user.id,
+        user_tier=actual_user.tier
+    )
+    
+    return UploadUrlAsyncResponse(
+        upload_id=upload_id,
+        status="started",
+        message="Upload started. Listen to socket events for progress."
+    )
+
+
+async def process_url_upload_with_progress(
+    upload_id: str,
+    url: str,
+    project_id: Optional[str],
+    sports_type: str,
+    skip_processing: bool,
+    video_duration: Optional[float],
+    upload_batch_id: Optional[str],
+    user_id: int,
+    user_tier: int
+):
+    """Background task to process URL upload with socket progress updates."""
+    from app.models import User
+    
     video_id = generate_video_id()
-    file_ext = 'mp4'  # Default extension, may be updated from upload result
-    new_video_name_ext = f"{video_id}.{file_ext}"
-    blob_path = f"{video_id}/{new_video_name_ext}"
+    file_ext = 'mp4'
+    blob_path = f"{video_id}/{video_id}.{file_ext}"
+    loop = asyncio.get_event_loop()
     
-    # Smart upload: tries Azure copy first, falls back to streaming
     try:
-        upload_result = smart_upload_from_url(
-            source_url=request_data.url,
-            blob_path=blob_path,
-            container_name=BLOB_CONTAINER,
-            content_type="video/mp4",
-            chunk_size=4 * 1024 * 1024,  # 4MB chunks
-            max_size_bytes=300 * 1024 * 1024  # 300MB limit
+        # Progress callback - emits socket events from sync context
+        def on_progress(bytes_uploaded: int, total_bytes: int, percentage: float):
+            asyncio.run_coroutine_threadsafe(
+                upload_progress_manager.emit_upload_progress(upload_id, bytes_uploaded, total_bytes, percentage),
+                loop
+            )
+        
+        # Emit upload started
+        filename = url.split('/')[-1] or 'video'
+        await upload_progress_manager.emit_upload_started(upload_id, filename, 0)
+        
+        # Run upload in thread pool (sync function)
+        upload_result = await loop.run_in_executor(
+            None,
+            lambda: smart_upload_from_url(
+                source_url=url,
+                blob_path=blob_path,
+                container_name=BLOB_CONTAINER,
+                content_type="video/mp4",
+                chunk_size=4 * 1024 * 1024,
+                max_size_bytes=300 * 1024 * 1024,
+                progress_callback=on_progress
+            )
         )
         
         if not upload_result['success']:
-            logger.error(f"[Error uploading from URL] - {upload_result.get('error')}")
-            raise HTTPException(
-                status_code=400,
-                detail={
-                    "status": "error",
-                    "data": {"message": f"Failed to upload video from URL: {upload_result.get('error', 'Unknown error')}"}
-                }
-            )
+            logger.error(f"[URL upload failed] - upload_id: {upload_id}, error: {upload_result.get('error')}")
+            await upload_progress_manager.emit_upload_error(upload_id, upload_result.get('error', 'Upload failed'))
+            return
         
-        # Extract filename from result if available
+        # Extract filename and extension from result
         video_filename = upload_result.get('filename', f"Video-{video_id}")
-        if video_filename and '.' in video_filename:
+        if '.' in video_filename:
             file_ext = video_filename.split('.')[-1]
-            new_video_name_ext = f"{video_id}.{file_ext}"
+        video_title = video_filename.rsplit('.', 1)[0] if '.' in video_filename else video_filename
         
-        logger.info(f"[Uploaded video to blob storage] - video_id: {video_id}, method: {'copy' if upload_result.get('copy_status') else 'stream'}")
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"[Error uploading to blob storage] - {str(e)}")
-        raise HTTPException(
-            status_code=500,
-            detail={
-                "status": "error",
-                "data": {"message": f"Failed to upload video: {str(e)}"}
-            }
-        )
-    
-    # Determine video type based on duration:
-    # - > 60s: SOURCE (long video, not directly editable)
-    # - <= 60s: CLIP (short video, editable)
-    # - No duration provided: SOURCE
-    if request_data.video_duration is not None and request_data.video_duration <= 60:
-        video_type = VideoType.CLIP
-    else:
-        video_type = VideoType.SOURCE
-    
-    logger.info(f"[URL upload video type] - duration: {request_data.video_duration}, type: {video_type.value}")
-    
-    # Prepare video_data_to_load and processing status based on video type
-    if video_type == VideoType.SOURCE:
-        # SOURCE videos use source processing (no AI processing)
-        video_data_to_load = get_source_video_data_to_load()
-        video_processing_status_dict = get_source_video_processing_status()
-    else:
-        # CLIP videos use standard processing
-        video_data_to_load = get_video_data_to_load(request_data.skip_processing)
-        video_processing_status_dict = get_video_processing_status(request_data.skip_processing)
-    
-    # Create video record in database
-    video_in = VideoCreate(
-        title=video_filename.rsplit('.', 1)[0] if '.' in video_filename else video_filename,  # Remove extension from title
-        video_name_extension=file_ext,
-        game_id=video_id,
-        user_id=current_user.id,
-        video_upload_dt=datetime.now(),
-        project_id=request_data.project_id,
-        video_type=video_type,
-        sport_type=request_data.sports_type,  # Sport type
-        tags=[],
-        # Metadata fields - will be populated by encode worker
-        video_start_frame=None,
-        video_max_frame=None,
-        video_fps=None,
-        video_duration=request_data.video_duration,  # Store duration if provided
-        video_width=None,
-        video_height=None,
-        video_player_meta=[],
-        video_processing_status=video_processing_status_dict,
-        video_data_to_load=video_data_to_load,
-        upload_group_id=request_data.upload_batch_id
-    )
-    video_create = create_video(
-        session=session,
-        current_user=current_user,
-        video_in=video_in
-    )
-    
-    video_database_id = video_create.id
-    logger.info(f"[Created video record] - video_id: {video_id}, db_id: {video_database_id}")
-    
-    # Submit encode task to orchestrator
-    try:
-        pre_check_url = f'{ORCHESTRATOR_APP_URL}/pre_check'
-        params = {
-            'video_id': video_id,
-            'video_name_ext': new_video_name_ext,
-            'priority': current_user.tier,
-            'blob_container': BLOB_CONTAINER,
-            'video_trim_start': -1.0,
-            'video_trim_end': -1.0,
-            'sports_type': request_data.sports_type,
-            # SOURCE videos always skip AI processing; CLIP videos respect skip_processing flag
-            'skip_processing': '1' if video_type == VideoType.SOURCE or request_data.skip_processing else '0',
-            'video_type': video_type.value  # Pass video type to worker
-        }
+        logger.info(f"[URL upload to blob complete] - upload_id: {upload_id}, video_id: {video_id}")
         
-        pre_check_response = requests.get(pre_check_url, params=params)
-        if pre_check_response.status_code != 200:
-            logger.error(f"[Error submitting encode task] - {pre_check_response.text}")
-            raise HTTPException(
-                status_code=pre_check_response.status_code,
-                detail={
-                    "status": "error",
-                    "data": {"message": "Failed to start video encoding"}
-                }
+        # Determine video type and processing status
+        video_type = VideoType.CLIP if (video_duration and video_duration <= 60) else VideoType.SOURCE
+        
+        if video_type == VideoType.SOURCE:
+            video_data_to_load = get_source_video_data_to_load()
+            processing_status = get_source_video_processing_status()
+        else:
+            video_data_to_load = get_video_data_to_load(skip_processing)
+            processing_status = get_video_processing_status(skip_processing)
+        
+        # Create video record
+        with Session(engine) as db:
+            current_user = db.get(User, user_id)
+            
+            video_in = VideoCreate(
+                title=video_title,
+                video_name_extension=file_ext,
+                game_id=video_id,
+                user_id=user_id,
+                video_upload_dt=datetime.now(),
+                project_id=project_id if video_type == VideoType.CLIP else None,
+                video_type=video_type,
+                sport_type=sports_type,
+                tags=[],
+                video_duration=video_duration,
+                video_processing_status=processing_status,
+                video_data_to_load=video_data_to_load,
+                upload_group_id=upload_batch_id
             )
+            
+            video_record = create_video(session=db, current_user=current_user, video_in=video_in)
+            video_db_id = video_record.id
         
-        logger.info(f"[Submitted encode task] - video_id: {video_id}")
+        logger.info(f"[Created video record] - upload_id: {upload_id}, video_id: {video_id}, db_id: {video_db_id}")
         
-        # Worker will handle AI processing submission directly after encoding
-        # No need for background polling task
-        
-    except requests.exceptions.RequestException as e:
-        logger.error(f"[Error connecting to orchestrator] - {str(e)}")
-        raise HTTPException(
-            status_code=500,
-            detail={
-                "status": "error",
-                "data": {"message": "Failed to connect to processing server"}
+        # Submit encode task
+        try:
+            params = {
+                'video_id': video_id,
+                'video_name_ext': f"{video_id}.{file_ext}",
+                'priority': user_tier,
+                'blob_container': BLOB_CONTAINER,
+                'video_trim_start': -1.0,
+                'video_trim_end': -1.0,
+                'sports_type': sports_type,
+                'skip_processing': '1' if video_type == VideoType.SOURCE or skip_processing else '0',
+                'video_type': video_type.value
             }
-        )
-    
-    # Build response
-    video_info = {
-        "id": video_database_id,
-        "game_id": video_id,
-        "title": video_filename.rsplit('.', 1)[0] if '.' in video_filename else video_filename,
-        "video_start_frame": None,
-        "video_max_frame": None,
-        "video_fps": None,
-        "video_duration": request_data.video_duration,  # Include duration in response if available
-        "video_width": None,
-        "video_height": None,
-        "video_player_meta": [],
-        "video_data_to_load": video_data_to_load
-    }
-    
-    return UploadPublic(data=[video_info], status="success")
+            response = requests.get(f'{ORCHESTRATOR_APP_URL}/pre_check', params=params, timeout=30)
+            if response.status_code == 200:
+                logger.info(f"[Submitted encode task] - upload_id: {upload_id}, video_id: {video_id}")
+            else:
+                logger.error(f"[Error submitting encode task] - upload_id: {upload_id}, response: {response.text}")
+        except requests.exceptions.RequestException as e:
+            logger.error(f"[Error connecting to orchestrator] - upload_id: {upload_id}, error: {str(e)}")
+        
+        # Emit completion
+        video_info = {
+            "id": video_db_id,
+            "game_id": video_id,
+            "title": video_title,
+            "video_duration": video_duration,
+            "video_data_to_load": video_data_to_load
+        }
+        await upload_progress_manager.emit_upload_complete(upload_id, video_id, video_info)
+        
+    except Exception as e:
+        logger.error(f"[URL upload error] - upload_id: {upload_id}, error: {str(e)}")
+        await upload_progress_manager.emit_upload_error(upload_id, str(e))
+
     
 @router.post("/videos/upload", response_model=UploadPublic)
 async def upload_video(
