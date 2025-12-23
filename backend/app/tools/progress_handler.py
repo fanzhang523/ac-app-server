@@ -2,10 +2,11 @@ from datetime import datetime
 import json
 from typing import Optional, Dict, Any, List
 from loguru import logger
-from sqlmodel import select
-from app.models import Video, VideoUpdate, User
+from sqlmodel import select, func
+from app.models import Video, VideoUpdate, User, VideoType
 from app.api.deps import CurrentUser, SessionDep
 from app.core.config import settings
+from app.utils import generate_upload_complete_email, send_email
 import redis
 import asyncio
 from sqlmodel import Session
@@ -264,6 +265,66 @@ class ProgressHandler:
                 return False
         
         return True
+
+    def _check_group_completion_and_send_email(self, session: Session, video: Video) -> None:
+        """
+        Check if all videos in the same upload group are finished.
+        If all are finished, send a completion email to the user.
+        """
+        if not video.upload_group_id:
+            return
+
+        # Count all videos in this group
+        statement = select(Video).where(
+            Video.upload_group_id == video.upload_group_id
+        )
+        group_videos = session.exec(statement).all()
+        
+        if not group_videos:
+            return
+            
+        all_finished = True
+        for v in group_videos:
+            # A video is finished if it has a completion timestamp
+            if not v.video_upload_comp_dt:
+                all_finished = False
+                break
+        
+        if all_finished:
+            # Use Redis to ensure we only send one email per group
+            redis_key = f"email_sent:{video.upload_group_id}"
+            if self.redis_client.setnx(redis_key, "1"):
+                # Set expiry for the key (24 hours)
+                self.redis_client.expire(redis_key, 86400)
+                
+                logger.info(f"All videos in group {video.upload_group_id} are finished. Sending email to user {video.user_id}")
+                
+                # Get user info
+                user = session.get(User, video.user_id)
+            if not user or not user.email:
+                logger.warning(f"User {video.user_id} not found or has no email. Cannot send completion email.")
+                return
+                
+            # Send email
+            try:
+                target_email = user.email
+                username = user.full_name or user.email
+                editor_url = "https://creator.athleo.ai"
+                
+                email_data = generate_upload_complete_email(
+                    email_to=target_email,
+                    username=username,
+                    editor_url=editor_url,
+                )
+                
+                send_email(
+                    email_to=target_email,
+                    subject=email_data.subject,
+                    html_content=email_data.html_content
+                )
+                logger.info(f"Successfully sent group completion email to {target_email}")
+            except Exception as e:
+                logger.error(f"Failed to send completion email for group {video.upload_group_id}: {e}")
     
     async def update_database_status(self, session: SessionDep, current_user: CurrentUser, 
                                    video_id: str, task_type: str, progress: float, 
@@ -355,6 +416,10 @@ class ProgressHandler:
             session.add(video)
             session.commit()
             session.refresh(video)
+            
+            # If the video just finished, check for group completion
+            if video.video_upload_comp_dt and status == TaskStatus.FINISHED:
+                self._check_group_completion_and_send_email(session, video)
             
             logger.debug(f"Updated video {video_id}: {task_type} -> {progress*100:.1f}% ({status})")
             

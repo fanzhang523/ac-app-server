@@ -414,6 +414,7 @@ class VideoBase(ItemBase):
     sport_type: SportType | None = Field(default=None, description="Sport category")
     video_type: VideoType = Field(default=VideoType.SOURCE, description="Type of video: source or clip")
     is_public: bool = Field(default=False)
+    upload_group_id: str | None = Field(default=None, max_length=50, index=True, description="Group ID for batch uploads - used to track completion of multi-file uploads")
 
 class VideoCreate(VideoBase):
     project_id: str | None = Field(default=None)

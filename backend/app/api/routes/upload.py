@@ -62,6 +62,7 @@ class UploadInitRequest(BaseModel):
     file_name: str
     file_ext: str
     project_id: Optional[str] = None
+    upload_batch_id: Optional[str] = None
 
 class UploadInitResponse(BaseModel):
     video_id: str
@@ -82,6 +83,7 @@ class UploadCompleteRequest(BaseModel):
     video_clips_data: Optional[str] = None
     target_user_email: Optional[str] = None
     original_video_duration: Optional[float] = None
+    upload_batch_id: Optional[str] = None
 
 class UploadUrlRequest(BaseModel):
     url: str
@@ -90,6 +92,7 @@ class UploadUrlRequest(BaseModel):
     skip_processing: bool = False
     target_user_email: Optional[str] = None
     video_duration: Optional[float] = None  # Duration in seconds from frontend metadata extraction
+    upload_batch_id: Optional[str] = None
 
 def create_new_user_from_email(target_user_email: str, session: SessionDep) -> CurrentUser:
     target_user = crud.get_user_by_email(
@@ -257,7 +260,8 @@ async def complete_video_upload(
                 video_height=None,
                 video_player_meta=[],
                 video_processing_status=get_source_video_processing_status(),
-                video_data_to_load=get_source_video_data_to_load()
+                video_data_to_load=get_source_video_data_to_load(),
+                upload_group_id=request_data.upload_batch_id
             )
             source_video_create = create_video(
                 session=session,
@@ -341,7 +345,8 @@ async def complete_video_upload(
             video_height=None,
             video_player_meta=[],
             video_processing_status=video_processing_status_dict,
-            video_data_to_load=video_data_to_load
+            video_data_to_load=video_data_to_load,
+            upload_group_id=request_data.upload_batch_id
         )
         video_create = create_video(
             session=session,
@@ -535,7 +540,8 @@ async def upload_video_from_url(
         video_height=None,
         video_player_meta=[],
         video_processing_status=video_processing_status_dict,
-        video_data_to_load=video_data_to_load
+        video_data_to_load=video_data_to_load,
+        upload_group_id=request_data.upload_batch_id
     )
     video_create = create_video(
         session=session,
