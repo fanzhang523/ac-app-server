@@ -24,7 +24,7 @@ from app.api.utils.upload_utils import (
     get_source_video_data_to_load,
     get_source_video_processing_status
 )
-from app.tools.azure import upload_file_to_blob_storage, upload_audio_to_blob_storage, get_audio_content_type, generate_upload_sas_url, copy_blob_from_url, stream_upload_from_url
+from app.tools.azure import upload_file_to_blob_storage, upload_audio_to_blob_storage, get_audio_content_type, generate_upload_sas_url, smart_upload_from_url
 from app.tools.queue_service import get_queue_service, QueueType
 from app.models import Video, VideoCreate, UploadPublic, UploadBase, VideoUpdate, UserRegister, ProcessingStatus, ProgressPublic, AudioCreate, VideoType
 from app.utils import (
@@ -89,6 +89,7 @@ class UploadUrlRequest(BaseModel):
     sports_type: str
     skip_processing: bool = False
     target_user_email: Optional[str] = None
+    video_duration: Optional[float] = None  # Duration in seconds from frontend metadata extraction
 
 def create_new_user_from_email(target_user_email: str, session: SessionDep) -> CurrentUser:
     target_user = crud.get_user_by_email(
@@ -447,54 +448,42 @@ async def upload_video_from_url(
     if request_data.target_user_email:
         current_user = create_new_user_from_email(request_data.target_user_email, session)
     
-    # Download video from URL
-    video_file, check = await download_video_from_url(request_data.url)
-    if check == -1:
-        logger.error(f"[Error downloading from URL] - {request_data.url}")
-        raise HTTPException(
-            status_code=400,
-            detail={
-                "status": "error",
-                "data": {"message": "Failed to download video from URL"}
-            }
-        )
-    elif check == -2:
-        logger.error(f"[Invalid video format] - {request_data.url}")
-        raise HTTPException(
-            status_code=400,
-            detail={
-                "status": "error",
-                "data": {"message": "Invalid video format"}
-            }
-        )
-    elif check == -3:
-        logger.error(f"[Video too large] - {request_data.url}")
-        raise HTTPException(
-            status_code=400,
-            detail={
-                "status": "error",
-                "data": {"message": "Video too large"}
-            }
-        )
-    
-    # Generate video ID and upload to blob storage
+    # Generate video ID and blob path
     video_id = generate_video_id()
-    file_ext = video_file.filename.split('.')[-1] if video_file.filename else 'mp4'
+    file_ext = 'mp4'  # Default extension, may be updated from upload result
     new_video_name_ext = f"{video_id}.{file_ext}"
-    blob_folder_name = video_id
+    blob_path = f"{video_id}/{new_video_name_ext}"
     
+    # Smart upload: tries Azure copy first, falls back to streaming
     try:
-        # Read file content
-        video_file_content = video_file.file.read()
-        
-        # Upload to blob storage
-        upload_file_to_blob_storage(
-            video_file_content,
-            blob_folder_name,
-            new_video_name_ext,
-            BLOB_CONTAINER
+        upload_result = smart_upload_from_url(
+            source_url=request_data.url,
+            blob_path=blob_path,
+            container_name=BLOB_CONTAINER,
+            content_type="video/mp4",
+            chunk_size=4 * 1024 * 1024,  # 4MB chunks
+            max_size_bytes=300 * 1024 * 1024  # 300MB limit
         )
-        logger.info(f"[Uploaded video to blob storage] - video_id: {video_id}")
+        
+        if not upload_result['success']:
+            logger.error(f"[Error uploading from URL] - {upload_result.get('error')}")
+            raise HTTPException(
+                status_code=400,
+                detail={
+                    "status": "error",
+                    "data": {"message": f"Failed to upload video from URL: {upload_result.get('error', 'Unknown error')}"}
+                }
+            )
+        
+        # Extract filename from result if available
+        video_filename = upload_result.get('filename', f"Video-{video_id}")
+        if video_filename and '.' in video_filename:
+            file_ext = video_filename.split('.')[-1]
+            new_video_name_ext = f"{video_id}.{file_ext}"
+        
+        logger.info(f"[Uploaded video to blob storage] - video_id: {video_id}, method: {'copy' if upload_result.get('copy_status') else 'stream'}")
+    except HTTPException:
+        raise
     except Exception as e:
         logger.error(f"[Error uploading to blob storage] - {str(e)}")
         raise HTTPException(
@@ -505,26 +494,43 @@ async def upload_video_from_url(
             }
         )
     
-    # Prepare video_data_to_load and processing status based on skip_processing flag
-    video_data_to_load = get_video_data_to_load(request_data.skip_processing)
-    video_processing_status_dict = get_video_processing_status(request_data.skip_processing)
+    # Determine video type based on duration:
+    # - > 60s: SOURCE (long video, not directly editable)
+    # - <= 60s: CLIP (short video, editable)
+    # - No duration provided: SOURCE
+    if request_data.video_duration is not None and request_data.video_duration <= 60:
+        video_type = VideoType.CLIP
+    else:
+        video_type = VideoType.SOURCE
+    
+    logger.info(f"[URL upload video type] - duration: {request_data.video_duration}, type: {video_type.value}")
+    
+    # Prepare video_data_to_load and processing status based on video type
+    if video_type == VideoType.SOURCE:
+        # SOURCE videos use source processing (no AI processing)
+        video_data_to_load = get_source_video_data_to_load()
+        video_processing_status_dict = get_source_video_processing_status()
+    else:
+        # CLIP videos use standard processing
+        video_data_to_load = get_video_data_to_load(request_data.skip_processing)
+        video_processing_status_dict = get_video_processing_status(request_data.skip_processing)
     
     # Create video record in database
     video_in = VideoCreate(
-        title=video_file.filename or f"Video-{video_id}",
+        title=video_filename.rsplit('.', 1)[0] if '.' in video_filename else video_filename,  # Remove extension from title
         video_name_extension=file_ext,
         game_id=video_id,
         user_id=current_user.id,
         video_upload_dt=datetime.now(),
         project_id=request_data.project_id,
-        video_type=VideoType.CLIP,  # URL uploads are always CLIPs (editable videos)
+        video_type=video_type,
         sport_type=request_data.sports_type,  # Sport type
         tags=[],
         # Metadata fields - will be populated by encode worker
         video_start_frame=None,
         video_max_frame=None,
         video_fps=None,
-        video_duration=None,
+        video_duration=request_data.video_duration,  # Store duration if provided
         video_width=None,
         video_height=None,
         video_player_meta=[],
@@ -551,7 +557,9 @@ async def upload_video_from_url(
             'video_trim_start': -1.0,
             'video_trim_end': -1.0,
             'sports_type': request_data.sports_type,
-            'skip_processing': '1' if request_data.skip_processing else '0'
+            # SOURCE videos always skip AI processing; CLIP videos respect skip_processing flag
+            'skip_processing': '1' if video_type == VideoType.SOURCE or request_data.skip_processing else '0',
+            'video_type': video_type.value  # Pass video type to worker
         }
         
         pre_check_response = requests.get(pre_check_url, params=params)
@@ -584,11 +592,11 @@ async def upload_video_from_url(
     video_info = {
         "id": video_database_id,
         "game_id": video_id,
-        "title": video_file.filename or f"Video-{video_id}",
+        "title": video_filename.rsplit('.', 1)[0] if '.' in video_filename else video_filename,
         "video_start_frame": None,
         "video_max_frame": None,
         "video_fps": None,
-        "video_duration": None,
+        "video_duration": request_data.video_duration,  # Include duration in response if available
         "video_width": None,
         "video_height": None,
         "video_player_meta": [],
@@ -837,6 +845,7 @@ async def upload_video(
                 "detection": "skipped",
                 "segmentation": "skipped",
                 "data_post_processing": "skipped",
+                "source_processing": "skipped",  # Not applicable for clip videos
                 "overall": "Transcoding started (AI processing skipped)"
             }
         else:

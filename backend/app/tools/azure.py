@@ -242,6 +242,250 @@ def generate_blob_sas_url(
     return f"{account_url}/{container_name}/{blob_path_clean}?{sas_token}"
 
 
+def copy_blob_from_url(
+    source_url: str,
+    blob_path: str,
+    container_name: str = settings.AZURE_STORAGE_CONTAINER_NAME,
+    content_type: str = "video/mp4",
+    timeout_seconds: int = 300
+) -> dict:
+    """
+    Copy a file directly from a source URL to Azure Blob Storage.
+    
+    This uses Azure's native copy-from-URL capability, which means:
+    - The data does NOT pass through your server
+    - Azure fetches directly from the source URL
+    - Much faster and uses no server memory/bandwidth
+    
+    Requirements:
+    - Source URL must be publicly accessible (or a signed URL)
+    - Source must allow anonymous read access
+    
+    Parameters:
+    - source_url: The publicly accessible URL to copy from
+    - blob_path: Destination path in blob storage
+    - container_name: Azure Blob Storage container name
+    - content_type: Content type for the blob
+    - timeout_seconds: Max time to wait for copy (default 5 min)
+    
+    Returns:
+    - dict with 'success', 'copy_status', and optionally 'error'
+    """
+    import time
+    
+    blob_service_client = get_blob_service_client_account_key()
+    blob_client = blob_service_client.get_blob_client(
+        container=container_name, 
+        blob=blob_path
+    )
+    
+    try:
+        # Start the async copy operation
+        # Azure will fetch directly from source_url
+        copy_result = blob_client.start_copy_from_url(
+            source_url,
+            metadata={"source_url": source_url[:200]},  # Store source for reference (truncated)
+        )
+        
+        copy_status = copy_result.get('copy_status', 'pending')
+        copy_id = copy_result.get('copy_id')
+        
+        logger.info(f"Started copy from URL - blob: {blob_path}, copy_id: {copy_id}, status: {copy_status}")
+        
+        # Poll for completion (copy can be async for large files)
+        start_time = time.time()
+        while copy_status == 'pending':
+            if time.time() - start_time > timeout_seconds:
+                # Abort the copy if it takes too long
+                blob_client.abort_copy(copy_id)
+                return {
+                    'success': False, 
+                    'copy_status': 'aborted',
+                    'error': f'Copy timed out after {timeout_seconds} seconds'
+                }
+            
+            time.sleep(1)
+            props = blob_client.get_blob_properties()
+            copy_status = props.copy.status if props.copy else 'unknown'
+        
+        if copy_status == 'success':
+            # Set content type after copy completes
+            blob_client.set_http_headers(ContentSettings(content_type=content_type))
+            logger.info(f"Copy completed successfully - blob: {blob_path}")
+            return {'success': True, 'copy_status': 'success'}
+        else:
+            error_msg = f"Copy failed with status: {copy_status}"
+            logger.error(f"{error_msg} - blob: {blob_path}")
+            return {'success': False, 'copy_status': copy_status, 'error': error_msg}
+            
+    except Exception as e:
+        logger.error(f"Failed to copy from URL to blob {blob_path}: {str(e)}")
+        return {'success': False, 'copy_status': 'failed', 'error': str(e)}
+
+
+def stream_upload_from_url(
+    source_url: str,
+    blob_path: str,
+    container_name: str = settings.AZURE_STORAGE_CONTAINER_NAME,
+    content_type: str = "video/mp4",
+    chunk_size: int = 4 * 1024 * 1024,  # 4MB chunks
+    max_size_bytes: int = 300 * 1024 * 1024  # 300MB limit
+) -> dict:
+    """
+    Stream upload from a URL to Azure Blob Storage.
+    
+    This streams data in chunks, using minimal memory. Use this as a fallback
+    when copy_blob_from_url doesn't work (e.g., source requires authentication
+    that Azure can't handle).
+    
+    Parameters:
+    - source_url: The URL to download from
+    - blob_path: Destination path in blob storage
+    - container_name: Azure Blob Storage container name
+    - content_type: Content type for the blob
+    - chunk_size: Size of chunks to stream (default 4MB)
+    - max_size_bytes: Maximum file size allowed
+    
+    Returns:
+    - dict with 'success', 'size_bytes', 'filename', and optionally 'error'
+    """
+    import requests
+    
+    blob_service_client = get_blob_service_client_account_key()
+    blob_client = blob_service_client.get_blob_client(
+        container=container_name, 
+        blob=blob_path
+    )
+    
+    try:
+        # Make streaming request
+        response = requests.get(source_url, stream=True, timeout=30)
+        response.raise_for_status()
+        
+        # Check content type
+        response_content_type = response.headers.get('Content-Type', '')
+        if 'video' not in response_content_type and not response_content_type.startswith('application/octet-stream'):
+            return {
+                'success': False, 
+                'error': f'Invalid content type: {response_content_type}'
+            }
+        
+        # Check content length if available
+        content_length = int(response.headers.get('Content-Length', 0))
+        if content_length > max_size_bytes:
+            return {
+                'success': False, 
+                'error': f'File too large: {content_length} bytes (max: {max_size_bytes})'
+            }
+        
+        # Extract filename
+        filename = 'downloaded-video.mp4'
+        content_disposition = response.headers.get('Content-Disposition', '')
+        if 'filename=' in content_disposition:
+            for part in content_disposition.split(';'):
+                if 'filename=' in part:
+                    filename = part.split('=')[1].strip().strip('"')
+                    break
+        
+        # Create a generator that yields chunks from the response
+        def chunk_generator():
+            total_size = 0
+            for chunk in response.iter_content(chunk_size=chunk_size):
+                if chunk:
+                    total_size += len(chunk)
+                    if total_size > max_size_bytes:
+                        raise ValueError(f'File exceeds max size of {max_size_bytes} bytes')
+                    yield chunk
+        
+        # Upload using the streaming generator
+        # Azure SDK handles chunked upload internally
+        blob_client.upload_blob(
+            chunk_generator(),
+            overwrite=True,
+            content_settings=ContentSettings(content_type=content_type),
+            max_concurrency=4  # Parallel upload threads
+        )
+        
+        # Get final blob size
+        props = blob_client.get_blob_properties()
+        final_size = props.size
+        
+        logger.info(f"Stream upload completed - blob: {blob_path}, size: {final_size}")
+        return {
+            'success': True, 
+            'size_bytes': final_size,
+            'filename': filename
+        }
+        
+    except requests.RequestException as e:
+        logger.error(f"Failed to fetch from URL: {str(e)}")
+        return {'success': False, 'error': f'Failed to fetch URL: {str(e)}'}
+    except Exception as e:
+        logger.error(f"Failed to stream upload to blob {blob_path}: {str(e)}")
+        return {'success': False, 'error': str(e)}
+
+
+def smart_upload_from_url(
+    source_url: str,
+    blob_path: str,
+    container_name: str = settings.AZURE_STORAGE_CONTAINER_NAME,
+    content_type: str = "video/mp4",
+    chunk_size: int = 4 * 1024 * 1024,
+    max_size_bytes: int = 300 * 1024 * 1024
+) -> dict:
+    """
+    Smart upload from URL to Azure Blob Storage with automatic fallback.
+    
+    Tries methods in order:
+    1. copy_blob_from_url (server-side copy, zero bandwidth)
+    2. stream_upload_from_url (streaming, minimal memory)
+    
+    Parameters:
+    - source_url: The URL to upload from
+    - blob_path: Destination path in blob storage
+    - container_name: Azure Blob Storage container name
+    - content_type: Content type for the blob
+    - chunk_size: Size of chunks for streaming (default 4MB)
+    - max_size_bytes: Maximum file size allowed (default 300MB)
+    
+    Returns:
+    - dict with 'success', and optionally 'copy_status', 'size_bytes', 'filename', 'error'
+    """
+    logger.info(f"Starting smart upload from URL to blob: {blob_path}")
+    
+    # Method 1: Try Azure server-side copy first (fastest, zero bandwidth)
+    logger.info(f"Attempting Azure server-side copy from URL")
+    copy_result = copy_blob_from_url(
+        source_url=source_url,
+        blob_path=blob_path,
+        container_name=container_name,
+        content_type=content_type,
+        timeout_seconds=300
+    )
+    
+    if copy_result['success']:
+        logger.info(f"Azure server-side copy succeeded - blob: {blob_path}")
+        return copy_result
+    
+    # Method 2: Fallback to streaming upload (data passes through server)
+    logger.warning(f"Azure copy failed ({copy_result.get('error')}), falling back to stream upload")
+    stream_result = stream_upload_from_url(
+        source_url=source_url,
+        blob_path=blob_path,
+        container_name=container_name,
+        content_type=content_type,
+        chunk_size=chunk_size,
+        max_size_bytes=max_size_bytes
+    )
+    
+    if stream_result['success']:
+        logger.info(f"Stream upload succeeded - blob: {blob_path}")
+    else:
+        logger.error(f"All upload methods failed - blob: {blob_path}")
+    
+    return stream_result
+
+
 def generate_upload_sas_url(
     blob_path: str,
     container_name: str = settings.AZURE_STORAGE_CONTAINER_NAME,

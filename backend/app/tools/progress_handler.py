@@ -29,6 +29,8 @@ class TaskType(str, Enum):
     DETECTION = "detection"
     SEGMENTATION = "segmentation"
     DATA_POST_PROCESSING = "data_post_processing"
+    SOURCE_SPRITE = "source_sprite"
+    SOURCE_PROCESSING = "source_processing"
 
 class ProgressMessage(BaseModel):
     video_id: str
@@ -68,14 +70,16 @@ class ProgressHandler:
             TaskType.TRACKING: "data.tracking",
             TaskType.DETECTION: "data.detection",
             TaskType.SEGMENTATION: "mask",
-            TaskType.DATA_POST_PROCESSING: "data.post_processing"
+            TaskType.DATA_POST_PROCESSING: "data.post_processing",
+            TaskType.SOURCE_PROCESSING: "source"
         }
         
         # Default progress structure
         self.default_progress = {
             "video": 0,
             "data": {"tracking": 0, "detection": 0, "post_processing": 0},
-            "mask": 0
+            "mask": 0,
+            "source": 0
         }
     
     def _init_redis(self) -> redis.StrictRedis:
@@ -125,6 +129,8 @@ class ProgressHandler:
             current_progress['mask'] = max(current_progress['mask'], progress_percent)
         elif task_type == TaskType.DATA_POST_PROCESSING:
             current_progress['data']['post_processing'] = max(current_progress['data']['post_processing'], progress_percent)
+        elif task_type == TaskType.SOURCE_PROCESSING:
+            current_progress['source'] = max(current_progress.get('source', 0), progress_percent)
         else:
             logger.warning(f"Unknown task type: {task_type}")
     
@@ -146,6 +152,22 @@ class ProgressHandler:
                 status == TaskStatus.FINISHED and 
                 entry_dict['type'] in ['sprite', 'webvtt', 'thumbnail']):
                 entry_dict['status'] = TaskStatus.FINISHED
+                updated_data.append(entry_dict)
+                continue
+            
+            # Special case: when source_processing is finished, mark sprite, webvtt, and thumbnail as finished too
+            if (task_type == TaskType.SOURCE_PROCESSING and 
+                status == TaskStatus.FINISHED and 
+                entry_dict['type'] in ['sprite', 'webvtt', 'thumbnail']):
+                entry_dict['status'] = TaskStatus.FINISHED
+                updated_data.append(entry_dict)
+                continue
+            
+            # Special case: when encode_video or source_processing errors, mark related assets as error too
+            if (task_type in [TaskType.ENCODE_VIDEO, TaskType.SOURCE_PROCESSING] and 
+                status == TaskStatus.ERROR and 
+                entry_dict['type'] in ['sprite', 'webvtt', 'thumbnail']):
+                entry_dict['status'] = TaskStatus.ERROR
                 updated_data.append(entry_dict)
                 continue
             
@@ -195,11 +217,12 @@ class ProgressHandler:
                 "detection": "pending",
                 "segmentation": "pending",
                 "data_post_processing": "pending",
+                "source_processing": "pending",
                 "overall": "Not started"
             }
         
         # Ensure all keys exist in existing dict
-        required_keys = ["encode_video", "tracking", "detection", "segmentation", "data_post_processing", "overall"]
+        required_keys = ["encode_video", "tracking", "detection", "segmentation", "data_post_processing", "source_processing", "overall"]
         for key in required_keys:
             if key not in current_status:
                 current_status[key] = "pending"
@@ -212,8 +235,12 @@ class ProgressHandler:
         def is_task_done(task_name: str) -> bool:
             return status_dict.get(task_name) in [TaskStatus.FINISHED, TaskStatus.SKIPPED]
         
-        # Check video encoding (always required)
-        if not is_task_done("encode_video"):
+        # Check video encoding (always required for clips) or source_processing (for source videos)
+        # At least one of these should be done
+        encode_done = is_task_done("encode_video")
+        source_done = is_task_done("source_processing")
+        
+        if not (encode_done or source_done):
             return False
         
         # Check data tasks (tracking, detection, post_processing)
@@ -293,7 +320,15 @@ class ProgressHandler:
                     if task['type'] in ['data', 'mask']
                 )
                 
-                if has_skipped_tasks:
+                # Check if this is a source video (source_processing finished, encode_video skipped)
+                is_source_video = (
+                    status_dict.get("source_processing") == TaskStatus.FINISHED and
+                    status_dict.get("encode_video") == TaskStatus.SKIPPED
+                )
+                
+                if is_source_video:
+                    status_dict["overall"] = "Source video sprite generation completed"
+                elif has_skipped_tasks:
                     status_dict["overall"] = "Transcoding completed (AI processing skipped)"
                 else:
                     status_dict["overall"] = "All completed"
@@ -304,7 +339,11 @@ class ProgressHandler:
                     logger.info(f"Video {video_id} processing completed")
             elif any("Error" in v for v in status_dict.values() if v != status_dict.get("overall")):
                 # If any task has an error, mark overall as error
-                status_dict["overall"] = "Error in processing"
+                # Provide more specific error message for source videos
+                if status_dict.get("source_processing") and "Error" in status_dict.get("source_processing", ""):
+                    status_dict["overall"] = "Error in source video processing"
+                else:
+                    status_dict["overall"] = "Error in processing"
             else:
                 status_dict["overall"] = "Processing"
             
