@@ -141,6 +141,7 @@ def generate_upload_complete_email(
     email_to: str,
     username: str,
     editor_url: str,
+    video_names: list[str] = None,
 ) -> EmailData:
     project_name = settings.PROJECT_NAME
     subject = f"{project_name} - Your footage is ready!"
@@ -155,6 +156,7 @@ def generate_upload_complete_email(
             "project_name": project_name,
             "user_name": username,
             "desktop_editor_url": editor_url,
+            "video_names": video_names or [],
             "banner_link_url": "https://athleo.ai",
             "banner_image_url": f"{assets_base_url}/banner.png",
             "athlete_image_url": f"{assets_base_url}/athlete.jpg",

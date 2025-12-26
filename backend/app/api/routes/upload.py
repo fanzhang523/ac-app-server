@@ -348,7 +348,8 @@ async def complete_video_upload(
             video_start_frame=None,
             video_max_frame=None,
             video_fps=None,
-            video_duration=None,
+            # In single video mode, use the duration from frontend; in trimming mode, let encode worker calculate
+            video_duration=request_data.original_video_duration if not has_trimming else None,
             video_width=None,
             video_height=None,
             video_player_meta=[],
@@ -373,7 +374,7 @@ async def complete_video_upload(
             "video_start_frame": None,
             "video_max_frame": None,
             "video_fps": None,
-            "video_duration": None,
+            "video_duration": request_data.original_video_duration if not has_trimming else None,
             "video_width": None,
             "video_height": None,
             "video_player_meta": [],

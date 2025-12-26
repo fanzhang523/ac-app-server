@@ -276,15 +276,31 @@ class ProgressHandler:
         if not video.upload_group_id:
             return
 
+        # Parse expected count from group ID if available (format: batch_id:count)
+        expected_count = None
+        group_id_to_query = video.upload_group_id
+        if ":" in video.upload_group_id:
+            try:
+                parts = video.upload_group_id.split(":")
+                group_id_to_query = video.upload_group_id # keep full string for query
+                expected_count = int(parts[-1])
+            except (ValueError, IndexError):
+                expected_count = None
+
         # Count all videos in this group
         statement = select(Video).where(
-            Video.upload_group_id == video.upload_group_id
+            Video.upload_group_id == group_id_to_query
         )
         group_videos = session.exec(statement).all()
         
         if not group_videos:
             return
             
+        # If we have an expected count, check if we have enough videos yet
+        if expected_count is not None and len(group_videos) < expected_count:
+            logger.debug(f"Group {group_id_to_query} not complete yet: {len(group_videos)}/{expected_count} videos registered")
+            return
+
         all_finished = True
         for v in group_videos:
             # A video is finished if it has a completion timestamp
@@ -294,39 +310,42 @@ class ProgressHandler:
         
         if all_finished:
             # Use Redis to ensure we only send one email per group
-            redis_key = f"email_sent:{video.upload_group_id}"
+            redis_key = f"email_sent:{group_id_to_query}"
             if self.redis_client.setnx(redis_key, "1"):
                 # Set expiry for the key (24 hours)
                 self.redis_client.expire(redis_key, 86400)
                 
-                logger.info(f"All videos in group {video.upload_group_id} are finished. Sending email to user {video.user_id}")
+                logger.info(f"All videos in group {group_id_to_query} are finished. Sending email to user {video.user_id}")
                 
                 # Get user info
                 user = session.get(User, video.user_id)
-            if not user or not user.email:
-                logger.warning(f"User {video.user_id} not found or has no email. Cannot send completion email.")
-                return
-                
-            # Send email
-            try:
-                target_email = user.email
-                username = user.full_name or user.email
-                editor_url = "https://creator.athleo.ai"
-                
-                email_data = generate_upload_complete_email(
-                    email_to=target_email,
-                    username=username,
-                    editor_url=editor_url,
-                )
-                
-                send_email(
-                    email_to=target_email,
-                    subject=email_data.subject,
-                    html_content=email_data.html_content
-                )
-                logger.info(f"Successfully sent group completion email to {target_email}")
-            except Exception as e:
-                logger.error(f"Failed to send completion email for group {video.upload_group_id}: {e}")
+                if not user or not user.email:
+                    logger.warning(f"User {video.user_id} not found or has no email. Cannot send completion email.")
+                    return
+
+                # Get video names for the batch
+                video_names = [v.title for v in group_videos if v.title]
+                # Send email
+                try:
+                    target_email = user.email
+                    username = user.full_name or user.email
+                    editor_url = "https://creator.athleo.ai"
+                    
+                    email_data = generate_upload_complete_email(
+                        email_to=target_email,
+                        username=username,
+                        editor_url=editor_url,
+                        video_names=video_names,
+                    )
+                    
+                    send_email(
+                        email_to=target_email,
+                        subject=email_data.subject,
+                        html_content=email_data.html_content
+                    )
+                    logger.info(f"Successfully sent group completion email to {target_email}")
+                except Exception as e:
+                    logger.error(f"Failed to send completion email for group {video.upload_group_id}: {e}")
     
     async def update_database_status(self, session: SessionDep, current_user: CurrentUser, 
                                    video_id: str, task_type: str, progress: float, 
