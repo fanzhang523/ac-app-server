@@ -1,6 +1,29 @@
 from fastapi import APIRouter
 
-from app.api.routes import items, login, published, users, utils, videos, survey, sessions, export, support, feedback, fetch, upload, progress, project, teams, comments, audios, products, folders, oauth, cloud_download
+from app.api.routes import (
+    items,
+    login,
+    published,
+    users,
+    utils,
+    videos,
+    survey,
+    sessions,
+    export,
+    support,
+    feedback,
+    fetch,
+    upload,
+    progress,
+    project,
+    teams,
+    comments,
+    audios,
+    products,
+    folders,
+    oauth,
+    cloud_download,
+)
 
 api_router = APIRouter()
 api_router.include_router(login.router, tags=["login"])
