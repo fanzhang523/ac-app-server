@@ -402,11 +402,11 @@ async def connect_error(sid, data):
 
 @sio.on('disconnect')
 async def disconnect(sid):
-    logger.info(f"Client disconnected: {sid}")
     # Clean up user from all rooms
     session_data = user_sessions.get(sid, {})
     user_name = session_data.get('user_name', "Anonymous")
     project_id = session_data.get('project_id')
+    logger.info(f"Client disconnected: {user_name} ({sid})")
     
     if project_id:
         await socket_manager.leave_project_room(sid, project_id)

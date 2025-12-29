@@ -241,8 +241,8 @@ class YouTubeDownloader:
                     os.remove(temp_path)
                 if os.path.exists(temp_dir):
                     os.rmdir(temp_dir)
-            except Exception:
-                pass
+            except Exception as e:
+                logger.warning(f"[YouTube cleanup failed] - temp_path: {temp_path}, error: {str(e)}")
 
 
 class GoogleDriveDownloader:

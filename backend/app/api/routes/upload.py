@@ -28,7 +28,7 @@ from app.tools.azure import upload_file_to_blob_storage, upload_audio_to_blob_st
 from app.tools.queue_service import get_queue_service, QueueType
 from app.tools.url_detector import detect_platform, CloudPlatform
 from app.tools.cloud_downloaders import YouTubeDownloader, GoogleDriveDownloader, DropboxDownloader
-from app.models import Video, VideoCreate, UploadPublic, UploadBase, VideoUpdate, UserRegister, ProcessingStatus, ProgressPublic, AudioCreate, VideoType
+from app.models import Video, VideoCreate, UploadPublic, UploadBase, VideoUpdate, UserRegister, ProcessingStatus, AudioCreate, VideoType
 from app.utils import (
     download_video_from_url, 
     generate_temp_password_email, 
