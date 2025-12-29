@@ -12,10 +12,13 @@ cors_origins = []
 if settings.BACKEND_CORS_ORIGINS:
     cors_origins = [str(origin).strip("/") for origin in settings.BACKEND_CORS_ORIGINS]
 
+# Log CORS origins for debugging
+logger.info(f"Socket.IO CORS origins configured: {cors_origins}")
 
-
+# Use "*" to allow all origins if list is empty, or use the configured origins
+# For local development, we need to ensure localhost origins are included
 sio = socketio.AsyncServer(
-    cors_allowed_origins=cors_origins or ["*"],
+    cors_allowed_origins="*" if not cors_origins else cors_origins,
     async_mode='asgi',
     logger=True,
     engineio_logger=True,
