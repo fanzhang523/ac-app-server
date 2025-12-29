@@ -116,6 +116,32 @@ def generate_new_account_email(
     )
     return EmailData(html_content=html_content, subject=subject)
 
+
+def generate_oauth_magic_link_email(
+    email_to: str,
+    username: str,
+    link: str,
+    title: str,
+    message: str,
+    button_text: str,
+) -> EmailData:
+    project_name = settings.PROJECT_NAME
+    assets_base_url = "https://athleo-storage-erg8e3gecfa0fpcf.z01.azurefd.net/share/EMAIL_ASSETS"
+    html_content = render_email_template(
+        template_name="oauth_magic_link.html",
+        context={
+            "project_name": project_name,
+            "title": title,
+            "username": username,
+            "message": message,
+            "button_text": button_text,
+            "link": link,
+            "banner_image_url": f"{assets_base_url}/banner.png",
+            "logo_image_url": f"{assets_base_url}/logo.png",
+        },
+    )
+    return EmailData(html_content=html_content, subject=title)
+
 def generate_temp_password_email(
     email_to: str, username: str, temp_password: str, login_link: str
 ) -> EmailData:

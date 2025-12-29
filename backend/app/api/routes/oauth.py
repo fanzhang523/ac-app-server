@@ -294,27 +294,30 @@ async def submit_oauth_email(
             )
             
             # Send magic link email
-            from app.utils import send_email
-            # Send magic link email
-            from app.utils import send_email
+            from app.utils import send_email, generate_oauth_magic_link_email
             # Send user directly to frontend with the magic token
             frontend_url = settings.FRONTEND_URL or f"https://{settings.DOMAIN}"
             magic_link = f"{frontend_url}/auth/oauth/verify?token={magic_token}"
             
-            email_content = f"""
-            <p>Hi there,</p>
-            <p>Click the link below to complete linking your {oauth_provider.title()} account to Athleo:</p>
-            <p><a href="{magic_link}" style="background-color: #f9560e; color: white; padding: 10px 20px; text-decoration: none; border-radius: 5px; display: inline-block;">Complete {oauth_provider.title()} Login</a></p>
-            <p>This link expires in 1 hour.</p>
-            <p>If you didn't try to log in with {oauth_provider.title()}, you can safely ignore this email.</p>
-            """
+            title = f"Complete your {oauth_provider.title()} login to Athleo"
+            message = f"Click the link below to complete linking your {oauth_provider.title()} account to Athleo:"
+            button_text = f"Complete {oauth_provider.title()} Login"
+            
+            email_data = generate_oauth_magic_link_email(
+                email_to=request.email,
+                username=existing_user.full_name or request.email,
+                link=magic_link,
+                title=title,
+                message=message,
+                button_text=button_text,
+            )
             
             try:
                 logger.info(f"Sending magic link email to {request.email}")
                 send_email(
                     email_to=request.email,
-                    subject=f"Complete your {oauth_provider.title()} login to Athleo",
-                    html_content=email_content
+                    subject=email_data.subject,
+                    html_content=email_data.html_content
                 )
                 logger.info(f"Email sent successfully to {request.email}")
             except Exception as e:
@@ -341,27 +344,30 @@ async def submit_oauth_email(
             )
             
             # Send magic link email
-            from app.utils import send_email
-            # Send magic link email
-            from app.utils import send_email
+            from app.utils import send_email, generate_oauth_magic_link_email
             # Send user directly to frontend with the magic token
             frontend_url = settings.FRONTEND_URL or f"https://{settings.DOMAIN}"
             magic_link = f"{frontend_url}/auth/oauth/verify?token={magic_token}"
             
-            email_content = f"""
-            <p>Hi there,</p>
-            <p>Click the link below to complete your {oauth_provider.title()} login to Athleo:</p>
-            <p><a href="{magic_link}" style="background-color: #f9560e; color: white; padding: 10px 20px; text-decoration: none; border-radius: 5px; display: inline-block;">Verify Email & Complete Signup</a></p>
-            <p>This link expires in 1 hour.</p>
-            <p>If you didn't try to sign up with {oauth_provider.title()}, you can safely ignore this email.</p>
-            """
+            title = f"Verify your email for Athleo"
+            message = f"Click the link below to complete your {oauth_provider.title()} login to Athleo:"
+            button_text = "Verify Email & Complete Signup"
+            
+            email_data = generate_oauth_magic_link_email(
+                email_to=request.email,
+                username=display_name or request.email,
+                link=magic_link,
+                title=title,
+                message=message,
+                button_text=button_text,
+            )
             
             try:
                 logger.info(f"Sending magic link email to new user {request.email}")
                 send_email(
                     email_to=request.email,
-                    subject=f"Verify your email for Athleo",
-                    html_content=email_content
+                    subject=email_data.subject,
+                    html_content=email_data.html_content
                 )
                 logger.info(f"Email sent successfully to new user {request.email}")
             except Exception as e:
