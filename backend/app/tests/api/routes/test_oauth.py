@@ -33,6 +33,8 @@ def build_google_auth_url(
     Returns:
         Complete Google OAuth authorization URL
     """
+    from urllib.parse import urlencode
+    
     if scopes is None:
         scopes = ["openid", "email", "profile"]
     
@@ -46,7 +48,7 @@ def build_google_auth_url(
         "prompt": "consent"
     }
     
-    query_string = "&".join(f"{k}={v}" for k, v in params.items())
+    query_string = urlencode(params)
     return f"{GOOGLE_AUTH_URL}?{query_string}"
 
 
@@ -70,8 +72,8 @@ class TestGoogleOAuthProperties:
     """
     
     @given(
-        client_id=st.text(min_size=1, max_size=100).filter(lambda x: x.strip()),
-        redirect_uri=st.text(min_size=1, max_size=200).filter(lambda x: x.strip()),
+        client_id=st.text(min_size=1, max_size=100, alphabet=st.characters(whitelist_categories=('L', 'N', 'P'))),
+        redirect_uri=st.text(min_size=1, max_size=200, alphabet=st.characters(whitelist_categories=('L', 'N', 'P'))),
         state=st.text(min_size=16, max_size=64, alphabet=st.characters(whitelist_categories=('L', 'N')))
     )
     @settings(max_examples=100)

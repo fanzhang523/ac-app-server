@@ -125,8 +125,17 @@ class UserRegister(SQLModel):
     full_name: str | None = Field(default=None, max_length=255)
     password: str = password_field
 
-class UserUpdate(UserBase):
-    pass
+class UserUpdate(SQLModel):
+    """User update model - all fields optional for partial updates"""
+    email: EmailStr | None = None
+    phone: str | None = None
+    first_name: str | None = None
+    last_name: str | None = None
+    is_active: bool | None = None
+    is_superuser: bool | None = None
+    is_verified: bool | None = None
+    full_name: str | None = None
+    password: str | None = None
 
 class UserVerify(UserBase):
     pass
