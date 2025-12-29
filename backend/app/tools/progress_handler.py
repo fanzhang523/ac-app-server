@@ -272,8 +272,17 @@ class ProgressHandler:
         """
         Check if all videos in the same upload group are finished.
         If all are finished, send a completion email to the user.
+        
+        Note: Only considers videos WITHOUT a parent (i.e., original uploads, not clips
+        created from trimming). This prevents duplicate emails when clips derived from
+        batch-uploaded source videos finish processing.
         """
         if not video.upload_group_id:
+            return
+        
+        # Skip if this video is a clip derived from trimming (has a parent video)
+        # Batch completion emails are only for original uploads, not clips
+        if video.parent_video_id is not None:
             return
 
         # Parse expected count from group ID if available (format: batch_id:count)
@@ -287,9 +296,11 @@ class ProgressHandler:
             except (ValueError, IndexError):
                 expected_count = None
 
-        # Count all videos in this group
+        # Count all videos in this group that are NOT derived from trimming
+        # (i.e., original batch uploads only, not clips created later)
         statement = select(Video).where(
-            Video.upload_group_id == group_id_to_query
+            Video.upload_group_id == group_id_to_query,
+            Video.parent_video_id == None  # Only original uploads, not clips from trimming
         )
         group_videos = session.exec(statement).all()
         
