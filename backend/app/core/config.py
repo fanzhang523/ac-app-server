@@ -153,4 +153,14 @@ class Settings(BaseSettings):
     GOOGLE_CLIENT_ID: str | None = None
     GOOGLE_CLIENT_SECRET: str | None = None
 
+    # Cloud Video Download Settings
+    # URL patterns for platform detection (configurable via environment)
+    YOUTUBE_URL_PATTERNS: str = r"(youtube\.com/watch|youtu\.be/|youtube\.com/shorts/|youtube\.com/embed/)"
+    GDRIVE_URL_PATTERNS: str = r"(drive\.google\.com/file/|drive\.google\.com/open)"
+    DROPBOX_URL_PATTERNS: str = r"(dropbox\.com/|dl\.dropboxusercontent\.com/)"
+    
+    # Cloud download limits
+    CLOUD_DOWNLOAD_MAX_SIZE_MB: int = 300
+    CLOUD_DOWNLOAD_TIMEOUT_SECONDS: int = 600  # 10 minutes
+
 settings = Settings()  # type: ignore
