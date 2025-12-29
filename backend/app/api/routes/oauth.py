@@ -196,7 +196,10 @@ async def tiktok_oauth_authenticate(
                 logger.warning(f"Invalid TikTok OAuth state: {e}")
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
-                    detail="Invalid or expired state parameter. Please try again."
+                    detail={
+                        "code": "INVALID_STATE",
+                        "message": "Invalid or expired state parameter. Please try again."
+                    }
                 )
         
         # Exchange code for access token
@@ -266,7 +269,10 @@ async def submit_oauth_email(
         if payload.get("type") != "oauth_temp":
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid token type"
+                detail={
+                    "code": "INVALID_TOKEN_TYPE",
+                    "message": "Invalid token type"
+                }
             )
         
         # Extract OAuth info from token
@@ -400,7 +406,10 @@ async def verify_oauth_magic_link(
         if payload.get("type") != "oauth_magic_link":
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
-                detail="Invalid token type"
+                detail={
+                    "code": "INVALID_TOKEN_TYPE",
+                    "message": "Invalid token type"
+                }
             )
         
         email = payload["sub"]
@@ -447,7 +456,10 @@ async def verify_oauth_magic_link(
             if user.oauth_provider and user.oauth_provider != oauth_provider:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=f"This account is already linked to {user.oauth_provider}"
+                    detail={
+                        "code": "ALREADY_LINKED",
+                        "provider": user.oauth_provider,
+                    }
                 )
             
             # Link the OAuth account
@@ -471,7 +483,10 @@ async def verify_oauth_magic_link(
     except Exception as e:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
-            detail="Invalid or expired magic link"
+            detail={
+                "code": "INVALID_TOKEN",
+                "message": "Invalid or expired magic link"
+            }
         )
 
 
@@ -580,7 +595,10 @@ async def google_oauth_authenticate(
             logger.warning(f"Invalid OAuth state: {e}")
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
-                detail="Invalid or expired state parameter. Please try again."
+                detail={
+                    "code": "INVALID_STATE",
+                    "message": "Invalid or expired state parameter. Please try again."
+                }
             )
         
         # Exchange code for access token
@@ -616,7 +634,10 @@ async def google_oauth_authenticate(
                 if user.oauth_provider and user.oauth_provider != "google":
                     raise HTTPException(
                         status_code=status.HTTP_400_BAD_REQUEST,
-                        detail=f"This account is already linked to {user.oauth_provider}"
+                        detail={
+                            "code": "ALREADY_LINKED",
+                            "provider": user.oauth_provider,
+                        }
                     )
                 
                 user.oauth_provider = "google"
