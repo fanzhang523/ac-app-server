@@ -4,6 +4,8 @@
 __pycache__/
 *.py[cod]
 *$py.class
+.hypothesis/
+.pytest_cache/
 *.so
 .Python
 develop-eggs/

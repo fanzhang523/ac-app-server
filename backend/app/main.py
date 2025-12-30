@@ -21,36 +21,28 @@ if settings.SENTRY_DSN and settings.ENVIRONMENT != "local":
     sentry_sdk.init(dsn=str(settings.SENTRY_DSN), enable_tracing=True)
 
 async def run_periodic_session_cleanup(interval_minutes: int = 45):
-    """Run session cleanup periodically with improved error handling"""
+    """Run session cleanup periodically"""
     interval_seconds = interval_minutes * 60
-    logger.info(f"Starting periodic session cleanup (every {interval_minutes} minutes)")
     
     while True:
         try:
             await asyncio.sleep(interval_seconds)
-            logger.debug("Running periodic session cleanup...")
             await periodic_session_cleanup()
-            logger.debug("Session cleanup completed")
         except asyncio.CancelledError:
-            logger.info("Session cleanup task cancelled")
             break
         except Exception as e:
             logger.error(f"Error in periodic session cleanup: {e}")
-            # Continue running even if one cleanup fails
-            await asyncio.sleep(60)  # Wait a minute before retrying
+            await asyncio.sleep(60)
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    """Application lifespan manager with improved error handling"""
-    # Startup
+    """Application lifespan manager"""
     logger.info("Starting application...")
     
-    # Initialize services
     progress_handler = get_progress_handler()
     background_tasks = []
     
     try:
-        # Start background tasks
         consumer_task = asyncio.create_task(
             progress_handler.start_progress_consumer(),
             name="progress_consumer"
@@ -61,46 +53,19 @@ async def lifespan(app: FastAPI):
         )
         
         background_tasks.extend([consumer_task, session_cleanup_task])
-        logger.info(f"Started {len(background_tasks)} background tasks")
         
         yield
         
-    except Exception as e:
-        logger.error(f"Error during application startup: {e}")
-        raise
     finally:
-        logger.info("Initiating graceful shutdown...")
-        await _shutdown_background_tasks(background_tasks)
-        logger.info("Application shutdown complete")
-
-async def _shutdown_background_tasks(tasks: list, timeout: float = 30.0):
-    """Gracefully shutdown background tasks with timeout"""
-    if not tasks:
-        return
-    
-    logger.info(f"Shutting down {len(tasks)} background tasks...")
-    
-    # Cancel all tasks
-    for task in tasks:
-        if not task.done():
-            task.cancel()
-            logger.debug(f"Cancelled task: {task.get_name()}")
-    
-    # Wait for tasks to complete with timeout
-    try:
-        await asyncio.wait_for(
-            asyncio.gather(*tasks, return_exceptions=True),
-            timeout=timeout
-        )
-        logger.info("All background tasks shutdown successfully")
-    except asyncio.TimeoutError:
-        logger.warning(f"Some tasks didn't shutdown within {timeout}s timeout")
-        # Force completion
-        for task in tasks:
+        # Shutdown background tasks
+        for task in background_tasks:
             if not task.done():
-                logger.warning(f"Force cancelling task: {task.get_name()}")
-    except Exception as e:
-        logger.error(f"Error during task shutdown: {e}")
+                task.cancel()
+        
+        if background_tasks:
+            await asyncio.gather(*background_tasks, return_exceptions=True)
+        
+        logger.info("Application shutdown complete")
 
 app = FastAPI(
     title=settings.PROJECT_NAME,
@@ -124,4 +89,6 @@ if settings.BACKEND_CORS_ORIGINS:
 app.include_router(api_router, prefix=settings.API_V1_STR)
 
 # Integrate Socket.IO with FastAPI
-app = socketio.ASGIApp(sio, other_asgi_app=app, socketio_path="/socket.io")
+fastapi_app = app
+socket_app = socketio.ASGIApp(sio, other_asgi_app=fastapi_app, socketio_path="/socket.io")
+app = socket_app

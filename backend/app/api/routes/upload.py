@@ -26,7 +26,9 @@ from app.api.utils.upload_utils import (
 )
 from app.tools.azure import upload_file_to_blob_storage, upload_audio_to_blob_storage, get_audio_content_type, generate_upload_sas_url, smart_upload_from_url
 from app.tools.queue_service import get_queue_service, QueueType
-from app.models import Video, VideoCreate, UploadPublic, UploadBase, VideoUpdate, UserRegister, ProcessingStatus, ProgressPublic, AudioCreate, VideoType
+from app.tools.url_detector import detect_platform, CloudPlatform
+from app.tools.cloud_downloaders import YouTubeDownloader, GoogleDriveDownloader, DropboxDownloader
+from app.models import Video, VideoCreate, UploadPublic, UploadBase, VideoUpdate, UserRegister, ProcessingStatus, AudioCreate, VideoType
 from app.utils import (
     download_video_from_url, 
     generate_temp_password_email, 
@@ -101,6 +103,15 @@ class UploadUrlAsyncResponse(BaseModel):
     upload_id: str
     status: str  # "started" | "error"
     message: Optional[str] = None
+    platform: Optional[str] = None  # Detected platform for client visibility
+
+
+class UrlUploadError(Exception):
+    """Custom exception for URL upload errors."""
+    def __init__(self, message: str, error_type: str = "unknown"):
+        self.message = message
+        self.error_type = error_type
+        super().__init__(self.message)
 
 def create_new_user_from_email(target_user_email: str, session: SessionDep) -> CurrentUser:
     target_user = crud.get_user_by_email(
@@ -453,10 +464,16 @@ async def upload_video_from_url(
     """
     Upload a video from a URL with real-time progress via Socket.IO.
     
+    Supports:
+    - Direct video URLs (mp4, webm, etc.)
+    - YouTube URLs
+    - Google Drive URLs
+    - Dropbox URLs
+    
     Flow:
     1. Frontend generates upload_id and subscribes to socket room: emit('join-upload', {upload_id})
     2. Frontend calls this endpoint with the upload_id
-    3. Endpoint returns immediately with status "started"
+    3. Endpoint validates URL and returns immediately with status "started"
     4. Backend processes upload in background, emitting progress via socket:
        - 'upload-started': {upload_id, filename, total_bytes}
        - 'upload-progress': {upload_id, bytes_uploaded, total_bytes, percentage}
@@ -465,18 +482,40 @@ async def upload_video_from_url(
     """
     upload_id = request_data.upload_id or str(uuid.uuid4())
     
-    logger.info(f"[URL upload initiated] - upload_id: {upload_id}, url: {request_data.url}")
+    # Detect platform early for fail-fast validation
+    detection = detect_platform(request_data.url)
+    
+    logger.info(
+        f"[URL upload initiated] - "
+        f"upload_id: {upload_id}, "
+        f"platform: {detection.platform.value}, "
+        f"user_id: {current_user.id}"
+    )
+    
+    # Validate platform - reject unsupported URLs before starting background task
+    if detection.platform == CloudPlatform.UNSUPPORTED:
+        logger.warning(f"[URL upload rejected] - upload_id: {upload_id}, reason: unsupported URL")
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "status": "error",
+                "message": "Unsupported URL: could not detect video source"
+            }
+        )
     
     # Handle target user - create if needed, before background task
     actual_user = current_user
     if request_data.target_user_email:
         actual_user = create_new_user_from_email(request_data.target_user_email, session)
     
-    # Start background task
+    # Start background task with pre-detected platform info
     background_tasks.add_task(
         process_url_upload_with_progress,
         upload_id=upload_id,
         url=request_data.url,
+        platform=detection.platform,
+        video_id_hint=detection.video_id,
+        direct_download_url=detection.direct_download_url,
         project_id=request_data.project_id,
         sports_type=request_data.sports_type,
         skip_processing=request_data.skip_processing,
@@ -489,13 +528,17 @@ async def upload_video_from_url(
     return UploadUrlAsyncResponse(
         upload_id=upload_id,
         status="started",
-        message="Upload started. Listen to socket events for progress."
+        message="Upload started. Listen to socket events for progress.",
+        platform=detection.platform.value
     )
 
 
 async def process_url_upload_with_progress(
     upload_id: str,
     url: str,
+    platform: CloudPlatform,
+    video_id_hint: Optional[str],
+    direct_download_url: Optional[str],
     project_id: Optional[str],
     sports_type: str,
     skip_processing: bool,
@@ -504,12 +547,22 @@ async def process_url_upload_with_progress(
     user_id: int,
     user_tier: int
 ):
-    """Background task to process URL upload with socket progress updates."""
+    """
+    Background task to process URL upload with socket progress updates.
+    
+    Handles:
+    - Direct video URLs
+    - Cloud platform downloads (YouTube, Google Drive, Dropbox)
+    - Progress emission via WebSocket
+    - Video record creation
+    - Encoding task submission
+    - Error handling with appropriate socket events
+    """
     from app.models import User
     
     video_id = generate_video_id()
-    file_ext = 'mp4'
-    blob_path = f"{video_id}/{video_id}.{file_ext}"
+    file_ext = 'mp4'  # Placeholder - will be updated after download with real extension
+    blob_path_prefix = f"{video_id}/{video_id}"  # Extension added after we know the real format
     loop = asyncio.get_event_loop()
     
     try:
@@ -521,35 +574,139 @@ async def process_url_upload_with_progress(
             )
         
         # Emit upload started
-        filename = url.split('/')[-1] or 'video'
-        await upload_progress_manager.emit_upload_started(upload_id, filename, 0)
+        platform_name = platform.value.replace('_', ' ').title()
+        await upload_progress_manager.emit_upload_started(upload_id, f"{platform_name} video", 0)
         
-        # Run upload in thread pool (sync function)
-        upload_result = await loop.run_in_executor(
-            None,
-            lambda: smart_upload_from_url(
-                source_url=url,
-                blob_path=blob_path,
-                container_name=BLOB_CONTAINER,
-                content_type="video/mp4",
-                chunk_size=4 * 1024 * 1024,
-                max_size_bytes=300 * 1024 * 1024,
-                progress_callback=on_progress
-            )
+        logger.info(
+            f"[URL upload processing] - "
+            f"upload_id: {upload_id}, "
+            f"platform: {platform.value}, "
+            f"video_id: {video_id}"
         )
         
+        upload_result = None
+        video_title = None
+        download_result = None  # Will hold DownloadResult for cloud platforms
+        
+        if platform == CloudPlatform.YOUTUBE:
+            # Use YouTube downloader with yt-dlp
+            logger.info(f"[YouTube download] - upload_id: {upload_id}, video_id: {video_id_hint}")
+            downloader = YouTubeDownloader()
+            download_result = await loop.run_in_executor(
+                None,
+                lambda: downloader.download_to_blob(
+                    url=url,
+                    blob_path_prefix=blob_path_prefix,
+                    container_name=BLOB_CONTAINER,
+                    progress_callback=on_progress
+                )
+            )
+            if download_result.success:
+                upload_result = {
+                    'success': True,
+                    'filename': download_result.filename,
+                    'size_bytes': download_result.size_bytes
+                }
+                video_title = download_result.title
+                video_duration = download_result.duration_seconds
+                file_ext = download_result.file_extension or 'mp4'
+            else:
+                upload_result = {'success': False, 'error': download_result.error}
+                
+        elif platform == CloudPlatform.GOOGLE_DRIVE:
+            # Use Google Drive downloader
+            if not video_id_hint:
+                raise UrlUploadError("Could not extract Google Drive file ID", "invalid_url")
+            
+            logger.info(f"[Google Drive download] - upload_id: {upload_id}, file_id: {video_id_hint}")
+            downloader = GoogleDriveDownloader()
+            download_result = await loop.run_in_executor(
+                None,
+                lambda: downloader.download_to_blob(
+                    file_id=video_id_hint,
+                    blob_path_prefix=blob_path_prefix,
+                    container_name=BLOB_CONTAINER,
+                    progress_callback=on_progress
+                )
+            )
+            if download_result.success:
+                upload_result = {
+                    'success': True,
+                    'filename': download_result.filename,
+                    'size_bytes': download_result.size_bytes
+                }
+                video_title = download_result.title
+                file_ext = download_result.file_extension or 'mp4'
+            else:
+                upload_result = {'success': False, 'error': download_result.error}
+                
+        elif platform == CloudPlatform.DROPBOX:
+            # Use Dropbox downloader
+            logger.info(f"[Dropbox download] - upload_id: {upload_id}")
+            download_url = direct_download_url or url
+            downloader = DropboxDownloader()
+            download_result = await loop.run_in_executor(
+                None,
+                lambda: downloader.download_to_blob(
+                    url=download_url,
+                    blob_path_prefix=blob_path_prefix,
+                    container_name=BLOB_CONTAINER,
+                    progress_callback=on_progress
+                )
+            )
+            if download_result.success:
+                upload_result = {
+                    'success': True,
+                    'filename': download_result.filename,
+                    'size_bytes': download_result.size_bytes
+                }
+                video_title = download_result.title
+                file_ext = download_result.file_extension or 'mp4'
+            else:
+                upload_result = {'success': False, 'error': download_result.error}
+        else:
+            # Direct URL - use existing smart_upload_from_url (uses mp4 extension)
+            logger.info(f"[Direct URL upload] - upload_id: {upload_id}")
+            blob_path = f"{blob_path_prefix}.{file_ext}"  # Direct URLs use placeholder extension
+            upload_result = await loop.run_in_executor(
+                None,
+                lambda: smart_upload_from_url(
+                    source_url=url,
+                    blob_path=blob_path,
+                    container_name=BLOB_CONTAINER,
+                    content_type="video/mp4",
+                    chunk_size=4 * 1024 * 1024,
+                    max_size_bytes=300 * 1024 * 1024,
+                    progress_callback=on_progress
+                )
+            )
+        
+        # Check upload result
         if not upload_result['success']:
-            logger.error(f"[URL upload failed] - upload_id: {upload_id}, error: {upload_result.get('error')}")
+            logger.error(
+                f"[URL upload failed] - "
+                f"upload_id: {upload_id}, "
+                f"platform: {platform.value}, "
+                f"error: {upload_result.get('error')}"
+            )
             await upload_progress_manager.emit_upload_error(upload_id, upload_result.get('error', 'Upload failed'))
             return
         
-        # Extract filename and extension from result
+        # Extract filename and extension from result (for direct URLs only - cloud platforms set file_ext above)
         video_filename = upload_result.get('filename', f"Video-{video_id}")
-        if '.' in video_filename:
-            file_ext = video_filename.split('.')[-1]
-        video_title = video_filename.rsplit('.', 1)[0] if '.' in video_filename else video_filename
+        if platform == CloudPlatform.DIRECT and '.' in video_filename:
+            # For direct URLs, try to extract extension from the downloaded filename
+            file_ext = video_filename.split('.')[-1].lower()
+        # Use video_title from cloud downloader if available, otherwise extract from filename
+        if not video_title:
+            video_title = video_filename.rsplit('.', 1)[0] if '.' in video_filename else video_filename
         
-        logger.info(f"[URL upload to blob complete] - upload_id: {upload_id}, video_id: {video_id}")
+        logger.info(
+            f"[URL upload to blob complete] - "
+            f"upload_id: {upload_id}, "
+            f"video_id: {video_id}, "
+            f"platform: {platform.value}"
+        )
         
         # Determine video type and processing status
         video_type = VideoType.CLIP if (video_duration and video_duration <= 60) else VideoType.SOURCE
@@ -584,7 +741,13 @@ async def process_url_upload_with_progress(
             video_record = create_video(session=db, current_user=current_user, video_in=video_in)
             video_db_id = video_record.id
         
-        logger.info(f"[Created video record] - upload_id: {upload_id}, video_id: {video_id}, db_id: {video_db_id}")
+        logger.info(
+            f"[Created video record] - "
+            f"upload_id: {upload_id}, "
+            f"video_id: {video_id}, "
+            f"db_id: {video_db_id}, "
+            f"video_type: {video_type.value}"
+        )
         
         # Submit encode task
         try:
@@ -613,13 +776,46 @@ async def process_url_upload_with_progress(
             "game_id": video_id,
             "title": video_title,
             "video_duration": video_duration,
-            "video_data_to_load": video_data_to_load
+            "video_data_to_load": video_data_to_load,
+            "platform": platform.value
         }
         await upload_progress_manager.emit_upload_complete(upload_id, video_id, video_info)
         
+        logger.info(
+            f"[URL upload complete] - "
+            f"upload_id: {upload_id}, "
+            f"video_id: {video_id}, "
+            f"platform: {platform.value}"
+        )
+    
+    except asyncio.TimeoutError:
+        logger.error(
+            f"[URL upload timeout] - "
+            f"upload_id: {upload_id}, "
+            f"platform: {platform.value}"
+        )
+        await upload_progress_manager.emit_upload_error(
+            upload_id,
+            "Download timed out. Please try again or use a smaller file."
+        )
+    
+    except UrlUploadError as e:
+        logger.error(
+            f"[URL upload error] - "
+            f"upload_id: {upload_id}, "
+            f"error_type: {e.error_type}, "
+            f"message: {e.message}"
+        )
+        await upload_progress_manager.emit_upload_error(upload_id, e.message)
+        
     except Exception as e:
-        logger.error(f"[URL upload error] - upload_id: {upload_id}, error: {str(e)}")
-        await upload_progress_manager.emit_upload_error(upload_id, str(e))
+        logger.error(
+            f"[URL upload unexpected error] - "
+            f"upload_id: {upload_id}, "
+            f"error: {str(e)}"
+        )
+        # Don't expose internal error details to client
+        await upload_progress_manager.emit_upload_error(upload_id, "An unexpected error occurred during upload")
 
     
 @router.post("/videos/upload", response_model=UploadPublic)
