@@ -159,9 +159,47 @@ class TeamMembership(SQLModel, table=True):
     role: str = Field(default="member")  # Can be "member" or "manager"
     joined_at: datetime = Field(default_factory=datetime.now)
 
+
+# =============================================================================
+# YouTube Connection Models
+# =============================================================================
+class YouTubeConnectionBase(SQLModel):
+    channel_id: str = Field(max_length=255, index=True)
+    channel_name: str | None = Field(default=None, max_length=255)
+    channel_avatar: str | None = Field(default=None, max_length=500)
+    scopes: str = Field(default="youtube.readonly", max_length=500)
+    created_at: datetime = Field(default_factory=datetime.now)
+    updated_at: datetime = Field(default_factory=datetime.now)
+
+
+class YouTubeConnection(YouTubeConnectionBase, table=True):
+    __tablename__ = "youtube_connection"
+    
+    id: int | None = Field(default=None, primary_key=True)
+    user_id: int = Field(foreign_key="user.id", unique=True, index=True)
+    access_token: str = Field(max_length=2048)  # Encrypted at rest
+    refresh_token: str = Field(max_length=2048)  # Encrypted at rest
+    token_expires_at: datetime
+    
+    user: "User" = Relationship(back_populates="youtube_connection")
+
+
+class YouTubeConnectionPublic(SQLModel):
+    channel_id: str
+    channel_name: str | None
+    channel_avatar: str | None
+    connected: bool = True
+
+
+class YouTubeConnectRequest(SQLModel):
+    code: str
+    redirect_uri: str
+
+
 class User(UserBase, table=True):
     id: int | None = Field(default=None, primary_key=True)
     hashed_password: str
+    has_password: bool = Field(default=True)  # False for OAuth-only users
     teams: List["Team"] = Relationship(
         back_populates="members",
         link_model=TeamMembership
@@ -177,6 +215,10 @@ class User(UserBase, table=True):
     export: list["Export"] = Relationship(back_populates="user")
     published_exports: List["PublishedExport"] = Relationship(back_populates="user")
     folders: list["Folder"] = Relationship(back_populates="user")
+    youtube_connection: "YouTubeConnection" = Relationship(
+        back_populates="user",
+        sa_relationship_kwargs={"uselist": False}
+    )
 
 
 class TeamBase(SQLModel):
@@ -194,6 +236,7 @@ class UserPublic(UserBase):
     id: int
     is_survey_completed: bool = False
     interested_product_id: UUID | None = None
+    has_password: bool = True
 
 class UsersPublic(SQLModel):
     data: list[UserPublic]
