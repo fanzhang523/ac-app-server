@@ -45,6 +45,17 @@ class YouTubeVideoInfo(BaseModel):
     requires_ownership: bool
 
 
+class YouTubeVideoMetadata(BaseModel):
+    """Extended video metadata including file size and duration (via yt-dlp)"""
+    video_id: str
+    title: str
+    duration: Optional[float] = None  # seconds
+    filesize: Optional[int] = None  # bytes (estimated)
+    width: Optional[int] = None
+    height: Optional[int] = None
+    format_ext: str = "mp4"
+
+
 class OwnershipVerificationResult(BaseModel):
     """Result of ownership verification"""
     video_id: str
@@ -204,6 +215,17 @@ async def connect_youtube_channel(
     access_token = token_data["access_token"]
     refresh_token = token_data.get("refresh_token", "")
     expires_in = token_data.get("expires_in", 3600)
+    
+    # Log token data for debugging (without exposing actual tokens)
+    logger.info(f"YouTube OAuth token exchange - has_access_token: {bool(access_token)}, has_refresh_token: {bool(refresh_token)}, expires_in: {expires_in}")
+    
+    # Warn if no refresh token received - this means the user won't be able to refresh their token
+    if not refresh_token:
+        logger.warning(
+            f"No refresh_token received from Google OAuth for user {current_user.email}. "
+            "This may happen if the user previously authorized the app. "
+            "The user may need to revoke access at https://myaccount.google.com/permissions and reconnect."
+        )
     
     # Get channel info
     channel_info = await get_youtube_channel_info(access_token)
@@ -396,6 +418,15 @@ async def verify_video_ownership(
     
     # Check if token needs refresh
     if connection.token_expires_at < datetime.now():
+        # Check if we have a refresh token
+        if not connection.refresh_token:
+            logger.error(f"Cannot refresh YouTube token for user {current_user.id}: no refresh_token stored")
+            return OwnershipVerificationResult(
+                video_id=video_id,
+                is_owner=False,
+                error="YouTube connection is missing refresh token. Please disconnect and reconnect your YouTube channel. You may need to revoke access at https://myaccount.google.com/permissions first."
+            )
+        
         try:
             token_data = await refresh_youtube_token(connection.refresh_token)
             connection.access_token = token_data["access_token"]
@@ -404,12 +435,13 @@ async def verify_video_ownership(
             )
             session.add(connection)
             session.commit()
+            logger.info(f"Successfully refreshed YouTube token for user {current_user.id}")
         except Exception as e:
-            logger.error(f"Failed to refresh token: {e}")
+            logger.error(f"Failed to refresh token for user {current_user.id}: {e}")
             return OwnershipVerificationResult(
                 video_id=video_id,
                 is_owner=False,
-                error="YouTube authentication expired. Please reconnect your channel."
+                error="YouTube authentication expired. Please disconnect and reconnect your YouTube channel."
             )
     
     # Get user's channel to find uploads playlist
@@ -477,11 +509,19 @@ async def verify_video_ownership(
             for item in playlist_items
         )
         
-        return OwnershipVerificationResult(
-            video_id=video_id,
-            is_owner=is_owner,
-            channel_name=connection.channel_name if is_owner else None
-        )
+        if is_owner:
+            return OwnershipVerificationResult(
+                video_id=video_id,
+                is_owner=True,
+                channel_name=connection.channel_name
+            )
+        else:
+            return OwnershipVerificationResult(
+                video_id=video_id,
+                is_owner=False,
+                channel_name=None,
+                error="This video is not in your YouTube uploads. You can only download videos you own. To download this video, you can use YouTube Studio if you have access, or contact the video owner for permission."
+            )
         
     except Exception as e:
         logger.error(f"Ownership verification error: {e}")
@@ -526,11 +566,19 @@ async def _verify_ownership_by_channel(
         video_channel_id = items[0].get("snippet", {}).get("channelId")
         is_owner = video_channel_id == connection.channel_id
         
-        return OwnershipVerificationResult(
-            video_id=video_id,
-            is_owner=is_owner,
-            channel_name=connection.channel_name if is_owner else None
-        )
+        if is_owner:
+            return OwnershipVerificationResult(
+                video_id=video_id,
+                is_owner=True,
+                channel_name=connection.channel_name
+            )
+        else:
+            return OwnershipVerificationResult(
+                video_id=video_id,
+                is_owner=False,
+                channel_name=None,
+                error="This video is not in your YouTube uploads. You can only download videos you own. To download this video, you can use YouTube Studio if you have access, or contact the video owner for permission."
+            )
         
     except Exception as e:
         logger.error(f"Channel-based ownership check failed: {e}")
@@ -538,4 +586,60 @@ async def _verify_ownership_by_channel(
             video_id=video_id,
             is_owner=False,
             error="Failed to verify ownership"
+        )
+
+
+@router.get("/youtube/video-metadata/{video_id}", response_model=YouTubeVideoMetadata)
+async def get_video_metadata(
+    video_id: str,
+) -> YouTubeVideoMetadata:
+    """
+    Get video metadata including file size and duration via yt-dlp.
+    
+    This endpoint uses yt-dlp to extract video metadata without downloading.
+    Useful for frontend validation before upload.
+    
+    No authentication required - works with public videos.
+    """
+    import asyncio
+    from app.tools.cloud_downloaders import YouTubeDownloader
+    
+    try:
+        # Use yt-dlp to get video info
+        downloader = YouTubeDownloader()
+        loop = asyncio.get_event_loop()
+        
+        # Run in executor since yt-dlp is synchronous
+        video_info = await loop.run_in_executor(
+            None,
+            lambda: downloader.get_video_info(f"https://www.youtube.com/watch?v={video_id}")
+        )
+        
+        return YouTubeVideoMetadata(
+            video_id=video_id,
+            title=video_info.title,
+            duration=video_info.duration,
+            filesize=video_info.filesize,
+            width=video_info.width,
+            height=video_info.height,
+            format_ext=video_info.ext
+        )
+        
+    except ValueError as e:
+        logger.error(f"YouTube metadata extraction failed: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "code": "VIDEO_UNAVAILABLE",
+                "message": str(e)
+            }
+        )
+    except Exception as e:
+        logger.error(f"YouTube metadata extraction error: {e}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail={
+                "code": "METADATA_ERROR",
+                "message": "Failed to extract video metadata"
+            }
         )

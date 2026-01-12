@@ -1,5 +1,5 @@
 """OAuth authentication endpoints for TikTok and Google"""
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, Dict
 import httpx
 import logging
@@ -157,12 +157,12 @@ async def get_oauth_state(provider: str) -> OAuthStateResponse:
     then include the returned state in the OAuth authorization URL.
     
     Args:
-        provider: OAuth provider name ('google' or 'tiktok')
+        provider: OAuth provider name ('google', 'tiktok', or 'youtube')
     
     Returns:
         OAuthStateResponse with the state parameter to use
     """
-    if provider not in ["google", "tiktok"]:
+    if provider not in ["google", "tiktok", "youtube"]:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Invalid OAuth provider: {provider}"
