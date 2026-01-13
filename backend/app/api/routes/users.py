@@ -660,18 +660,22 @@ def upgrade_product(
         else:
             # NO SUB -> PAID: Create checkout session
             checkout_mode = "payment" if is_one_time else "subscription"
-            checkout_session = stripe.checkout.Session.create(
-                customer=current_user.stripe_customer_id,
-                line_items=[{"price": product.stripe_price_id, "quantity": 1}],
-                mode=checkout_mode,
-                success_url=upgrade_request.success_url,
-                cancel_url=upgrade_request.cancel_url,
-                allow_promotion_codes=True,
-                metadata={
+            checkout_params = {
+                "customer": current_user.stripe_customer_id,
+                "line_items": [{"price": product.stripe_price_id, "quantity": 1}],
+                "mode": checkout_mode,
+                "success_url": upgrade_request.success_url,
+                "cancel_url": upgrade_request.cancel_url,
+                "allow_promotion_codes": True,
+                "metadata": {
                     "user_id": str(current_user.id),
                     "product_id": str(upgrade_request.product_id),
                 },
-            )
+            }
+            # Add 7-day free trial for subscriptions only
+            if checkout_mode == "subscription":
+                checkout_params["subscription_data"] = {"trial_period_days": 7}
+            checkout_session = stripe.checkout.Session.create(**checkout_params)
             stripe_checkout_url = checkout_session.url
             message = f"Redirecting to checkout for {product.name}"
 
