@@ -317,9 +317,17 @@ class UploadProgressManager:
     # Track active upload rooms: upload_id -> set of session_ids
     upload_rooms: Dict[str, Set[str]] = {}
     
+    # Track completed uploads for late-joining clients: upload_id -> completion_data
+    # This solves the race condition where upload completes before client joins room
+    completed_uploads: Dict[str, dict] = {}
+    
+    # Track errored uploads: upload_id -> error_data
+    errored_uploads: Dict[str, dict] = {}
+    
     @staticmethod
     async def emit_upload_progress(upload_id: str, bytes_uploaded: int, total_bytes: int, percentage: float):
         """Emit upload progress to all clients subscribed to this upload"""
+        logger.info(f"[UploadProgressManager] emit_upload_progress called: {upload_id} - {percentage}%")
         await sio.emit(
             'upload-progress',
             {
@@ -331,7 +339,7 @@ class UploadProgressManager:
             },
             room=f"upload_{upload_id}"
         )
-        logger.debug(f"Upload progress: {upload_id} - {percentage:.1f}%")
+        logger.info(f"[UploadProgressManager] emit_upload_progress completed: {upload_id} - {percentage}%")
     
     @staticmethod
     async def emit_upload_started(upload_id: str, filename: str, total_bytes: int = 0):
@@ -350,41 +358,62 @@ class UploadProgressManager:
     
     @staticmethod
     async def emit_upload_complete(upload_id: str, video_id: str, video_info: dict):
-        """Emit upload complete event with video info"""
-        await sio.emit(
-            'upload-complete',
-            {
-                'upload_id': upload_id,
-                'video_id': video_id,
-                'video_info': video_info,
-                'timestamp': datetime.now().isoformat()
-            },
-            room=f"upload_{upload_id}"
-        )
-        logger.info(f"Upload complete: {upload_id} -> video {video_id}")
+        """Emit upload complete event with video info and store for late-joining clients"""
+        completion_data = {
+            'upload_id': upload_id,
+            'video_id': video_id,
+            'video_info': video_info,
+            'timestamp': datetime.now().isoformat()
+        }
+        
+        # Store completion data for late-joining clients (race condition fix)
+        UploadProgressManager.completed_uploads[upload_id] = completion_data
+        logger.info(f"Upload complete stored: {upload_id} -> video {video_id}")
+        
+        # Emit to room (may be empty if client hasn't joined yet)
+        await sio.emit('upload-complete', completion_data, room=f"upload_{upload_id}")
+        logger.info(f"Upload complete emitted to room: {upload_id}")
     
     @staticmethod
     async def emit_upload_error(upload_id: str, error: str):
-        """Emit upload error event"""
-        await sio.emit(
-            'upload-error',
-            {
-                'upload_id': upload_id,
-                'error': error,
-                'timestamp': datetime.now().isoformat()
-            },
-            room=f"upload_{upload_id}"
-        )
-        logger.error(f"Upload error: {upload_id} - {error}")
+        """Emit upload error event and store for late-joining clients"""
+        error_data = {
+            'upload_id': upload_id,
+            'error': error,
+            'timestamp': datetime.now().isoformat()
+        }
+        
+        # Store error data for late-joining clients
+        UploadProgressManager.errored_uploads[upload_id] = error_data
+        logger.error(f"Upload error stored: {upload_id} - {error}")
+        
+        # Emit to room
+        await sio.emit('upload-error', error_data, room=f"upload_{upload_id}")
     
     @staticmethod
     async def join_upload_room(sid: str, upload_id: str):
-        """Subscribe to upload progress events"""
+        """Subscribe to upload progress events. If upload already completed, emit immediately."""
         await sio.enter_room(sid, f"upload_{upload_id}")
         if upload_id not in UploadProgressManager.upload_rooms:
             UploadProgressManager.upload_rooms[upload_id] = set()
         UploadProgressManager.upload_rooms[upload_id].add(sid)
         logger.info(f"Client {sid} joined upload room: {upload_id}")
+        
+        # Race condition fix: Check if upload already completed before client joined
+        if upload_id in UploadProgressManager.completed_uploads:
+            completion_data = UploadProgressManager.completed_uploads[upload_id]
+            logger.info(f"Late join detected - re-emitting upload-complete to {sid} for {upload_id}")
+            await sio.emit('upload-complete', completion_data, room=sid)
+            # Clean up stored data after re-emitting
+            del UploadProgressManager.completed_uploads[upload_id]
+        
+        # Also check for errors
+        elif upload_id in UploadProgressManager.errored_uploads:
+            error_data = UploadProgressManager.errored_uploads[upload_id]
+            logger.info(f"Late join detected - re-emitting upload-error to {sid} for {upload_id}")
+            await sio.emit('upload-error', error_data, room=sid)
+            # Clean up stored data after re-emitting
+            del UploadProgressManager.errored_uploads[upload_id]
     
     @staticmethod
     async def leave_upload_room(sid: str, upload_id: str):
@@ -395,6 +424,17 @@ class UploadProgressManager:
             if not UploadProgressManager.upload_rooms[upload_id]:
                 del UploadProgressManager.upload_rooms[upload_id]
         logger.info(f"Client {sid} left upload room: {upload_id}")
+    
+    @staticmethod
+    def cleanup_upload_state(upload_id: str):
+        """Clean up stored state for an upload (call after client has received events)"""
+        if upload_id in UploadProgressManager.completed_uploads:
+            del UploadProgressManager.completed_uploads[upload_id]
+        if upload_id in UploadProgressManager.errored_uploads:
+            del UploadProgressManager.errored_uploads[upload_id]
+        if upload_id in UploadProgressManager.upload_rooms:
+            del UploadProgressManager.upload_rooms[upload_id]
+        logger.debug(f"Cleaned up upload state: {upload_id}")
 
 
 upload_progress_manager = UploadProgressManager()

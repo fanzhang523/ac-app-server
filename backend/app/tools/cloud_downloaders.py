@@ -159,18 +159,22 @@ class YouTubeDownloader:
         
         downloaded_bytes = 0
         total_bytes = video_info.filesize or 0
+        last_milestone = 0  # Track last emitted milestone (0, 25, 50, 75)
         
         def yt_progress_hook(d):
-            nonlocal downloaded_bytes, total_bytes
+            nonlocal downloaded_bytes, total_bytes, last_milestone
             if d['status'] == 'downloading':
                 downloaded_bytes = d.get('downloaded_bytes', 0)
                 total_bytes = d.get('total_bytes') or d.get('total_bytes_estimate') or total_bytes
                 
-                if total_bytes > 0:
+                if total_bytes > 0 and progress_callback:
                     percentage = (downloaded_bytes / total_bytes) * 100
-                    if progress_callback:
+                    # Only emit at 25%, 50%, 75% milestones to prevent event flooding
+                    current_milestone = int(percentage // 25) * 25
+                    if current_milestone > last_milestone and current_milestone < 100:
+                        last_milestone = current_milestone
                         try:
-                            progress_callback(downloaded_bytes, total_bytes, percentage)
+                            progress_callback(downloaded_bytes, total_bytes, float(current_milestone))
                         except Exception as e:
                             logger.warning(f"Progress callback error: {e}")
         
@@ -332,7 +336,7 @@ class GoogleDriveDownloader:
                     )
                     
                     total_downloaded = 0
-                    last_progress_report = 0
+                    last_milestone = 0  # Track last emitted milestone (0, 25, 50, 75)
                     chunks = []
                     
                     for chunk in response.iter_bytes(chunk_size=self.chunk_size):
@@ -346,13 +350,14 @@ class GoogleDriveDownloader:
                                     error=f"File exceeds maximum size of {settings.CLOUD_DOWNLOAD_MAX_SIZE_MB}MB"
                                 )
                             
-                            # Report progress
+                            # Report progress only at 25%, 50%, 75% milestones to prevent event flooding
                             if progress_callback and content_length > 0:
                                 percentage = (total_downloaded / content_length) * 100
-                                if percentage - last_progress_report >= 5 or percentage >= 100:
+                                current_milestone = int(percentage // 25) * 25
+                                if current_milestone > last_milestone and current_milestone < 100:
+                                    last_milestone = current_milestone
                                     try:
-                                        progress_callback(total_downloaded, content_length, min(percentage, 100))
-                                        last_progress_report = percentage
+                                        progress_callback(total_downloaded, content_length, float(current_milestone))
                                     except Exception as e:
                                         logger.warning(f"Progress callback error: {e}")
                     
@@ -473,7 +478,7 @@ class DropboxDownloader:
                     )
                     
                     total_downloaded = 0
-                    last_progress_report = 0
+                    last_milestone = 0  # Track last emitted milestone (0, 25, 50, 75)
                     chunks = []
                     
                     for chunk in response.iter_bytes(chunk_size=self.chunk_size):
@@ -487,13 +492,14 @@ class DropboxDownloader:
                                     error=f"File exceeds maximum size of {settings.CLOUD_DOWNLOAD_MAX_SIZE_MB}MB"
                                 )
                             
-                            # Report progress
+                            # Report progress only at 25%, 50%, 75% milestones to prevent event flooding
                             if progress_callback and content_length > 0:
                                 percentage = (total_downloaded / content_length) * 100
-                                if percentage - last_progress_report >= 5 or percentage >= 100:
+                                current_milestone = int(percentage // 25) * 25
+                                if current_milestone > last_milestone and current_milestone < 100:
+                                    last_milestone = current_milestone
                                     try:
-                                        progress_callback(total_downloaded, content_length, min(percentage, 100))
-                                        last_progress_report = percentage
+                                        progress_callback(total_downloaded, content_length, float(current_milestone))
                                     except Exception as e:
                                         logger.warning(f"Progress callback error: {e}")
                     
@@ -807,21 +813,37 @@ class YouTubeAuthenticatedDownloader:
                 ownership_verified=auth_result.get("ownership_verified", False)
             )
         
-        # Step 2: Get PO token
+        # Step 2: Get PO token (REQUIRED for production - cloud IPs are blocked without it)
         from app.tools.po_token_service import get_po_token_service
         
         po_token = None
         visitor_data = None
         
         try:
+            logger.info(f"[YouTube Auth] Obtaining PO token for video {video_id}")
             po_service = get_po_token_service()
             token_data = await po_service.get_token()
             po_token = token_data.token
             visitor_data = token_data.visitor_data
-            logger.info(f"[YouTube Auth] Got PO token for download")
+            logger.info(f"[YouTube Auth] Successfully obtained PO token for download")
         except Exception as e:
-            logger.warning(f"[YouTube Auth] Failed to get PO token: {e}")
-            # Continue without PO token - may still work for some videos
+            # PO token is REQUIRED - fail with fallback to YouTube Studio
+            logger.error(f"[YouTube Auth] CRITICAL: Failed to obtain PO token after retries: {e}")
+            logger.error(f"[YouTube Auth] Download cannot proceed without PO token - YouTube will block cloud IPs")
+            
+            # Get video title for fallback
+            try:
+                video_info = await self._get_video_license(video_id)
+                title = video_info.get("title", "Unknown")
+            except:
+                title = "Unknown"
+            
+            return self._create_fallback_result(
+                video_id=video_id,
+                title=title,
+                reason="Unable to download: YouTube bot protection is active. Please download manually from YouTube Studio.",
+                auth_result=auth_result
+            )
         
         # Step 3: Attempt download with PO token
         try:
@@ -852,11 +874,14 @@ class YouTubeAuthenticatedDownloader:
             ])
             
             if is_bot_detection:
+                logger.warning(f"[YouTube Auth] Bot detection triggered for video {video_id}: {result.error}")
+                logger.info(f"[YouTube Auth] Invalidating PO token and providing fallback")
                 # Invalidate PO token and provide fallback
                 try:
                     await po_service.invalidate_token()
-                except:
-                    pass
+                    logger.info(f"[YouTube Auth] PO token invalidated successfully")
+                except Exception as inv_err:
+                    logger.warning(f"[YouTube Auth] Failed to invalidate PO token: {inv_err}")
                 
                 return self._create_fallback_result(
                     video_id=video_id,
@@ -865,7 +890,8 @@ class YouTubeAuthenticatedDownloader:
                     auth_result=auth_result
                 )
             
-            # Other error - return as-is
+            # Other error - log and return as-is
+            logger.error(f"[YouTube Auth] Download failed for video {video_id}: {result.error}")
             return AuthenticatedDownloadResult(
                 success=False,
                 error=result.error,
@@ -930,16 +956,24 @@ class YouTubeAuthenticatedDownloader:
         
         # Add PO token if available
         if po_token and visitor_data:
+            logger.info(f"[YouTube Auth] Configuring yt-dlp with PO token for multiple clients")
+            # Provide PO token for multiple clients without restricting player_client
+            # This lets yt-dlp use its default multi-client approach while having PO tokens available
             ydl_opts['extractor_args'] = {
                 'youtube': {
-                    'player_client': ['mweb'],
-                    'po_token': [f'mweb.gvs+{po_token}'],
+                    'po_token': [
+                        f'web.gvs+{po_token}',
+                        f'mweb.gvs+{po_token}',
+                        f'web_safari.gvs+{po_token}',
+                    ],
                 }
             }
             # Set visitor data as cookie
             ydl_opts['http_headers'] = {
                 'X-Youtube-Identity-Token': visitor_data
             }
+        else:
+            logger.warning(f"[YouTube Auth] No PO token available - download may fail on cloud IPs")
         
         # Get video info first
         try:
@@ -962,25 +996,72 @@ class YouTubeAuthenticatedDownloader:
         except yt_dlp.utils.DownloadError as e:
             return DownloadResult(success=False, error=str(e))
         
+        # Run the synchronous download in a thread pool executor
+        # This allows the progress callback to properly emit socket events
+        loop = asyncio.get_event_loop()
+        result = await loop.run_in_executor(
+            None,
+            lambda: self._sync_download_and_upload(
+                url=url,
+                blob_path=blob_path,
+                container_name=container_name,
+                ydl_opts=ydl_opts,
+                title=title,
+                duration=duration,
+                filesize=filesize,
+                progress_callback=progress_callback
+            )
+        )
+        return result
+    
+    def _sync_download_and_upload(
+        self,
+        url: str,
+        blob_path: str,
+        container_name: str,
+        ydl_opts: dict,
+        title: str,
+        duration: Optional[float],
+        filesize: Optional[int],
+        progress_callback: Optional[Callable[[int, int, float], None]] = None
+    ) -> DownloadResult:
+        """
+        Synchronous download and upload - runs in thread pool executor.
+        This allows progress callbacks to properly emit socket events.
+        """
+        import tempfile
+        import os
+        from azure.storage.blob import ContentSettings
+        from app.tools.azure import get_blob_service_client_account_key
+        
+        logger.info(f"[YouTube Auth] _sync_download_and_upload started, progress_callback={'present' if progress_callback else 'None'}")
+        
         # Download to temp file
         temp_dir = tempfile.mkdtemp()
         temp_path = os.path.join(temp_dir, 'video.mp4')
         
         downloaded_bytes = 0
         total_bytes = filesize or 0
+        last_milestone = 0  # Track last emitted milestone (0, 25, 50, 75)
         
         def yt_progress_hook(d):
-            nonlocal downloaded_bytes, total_bytes
+            nonlocal downloaded_bytes, total_bytes, last_milestone
             if d['status'] == 'downloading':
                 downloaded_bytes = d.get('downloaded_bytes', 0)
                 total_bytes = d.get('total_bytes') or d.get('total_bytes_estimate') or total_bytes
                 
                 if total_bytes > 0 and progress_callback:
                     percentage = (downloaded_bytes / total_bytes) * 100
-                    try:
-                        progress_callback(downloaded_bytes, total_bytes, percentage)
-                    except Exception as e:
-                        logger.warning(f"Progress callback error: {e}")
+                    # Only emit at 25%, 50%, 75% milestones to prevent event flooding
+                    current_milestone = int(percentage // 25) * 25
+                    if current_milestone > last_milestone and current_milestone < 100:
+                        last_milestone = current_milestone
+                        logger.info(f"[YouTube Auth] Progress milestone: {current_milestone}% ({downloaded_bytes}/{total_bytes} bytes)")
+                        try:
+                            progress_callback(downloaded_bytes, total_bytes, float(current_milestone))
+                            logger.info(f"[YouTube Auth] Progress callback completed for {current_milestone}%")
+                        except Exception as e:
+                            logger.warning(f"[YouTube Auth] Progress callback error: {e}")
         
         download_opts = {
             **ydl_opts,

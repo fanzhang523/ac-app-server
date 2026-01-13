@@ -6,6 +6,9 @@ YouTube video downloads. PO tokens are used to bypass YouTube's bot detection.
 
 The service uses the youtube-po-token-generator Node.js tool and caches
 tokens in Redis with a 12-hour TTL.
+
+IMPORTANT: PO tokens are REQUIRED for production downloads. Without a valid
+PO token, YouTube will block downloads from cloud/datacenter IPs.
 """
 import json
 import subprocess
@@ -19,6 +22,11 @@ import redis
 from app.core.config import settings
 
 logger = logging.getLogger(__name__)
+
+# Retry configuration
+MAX_RETRIES = 3
+INITIAL_RETRY_DELAY = 2  # seconds
+MAX_RETRY_DELAY = 10  # seconds
 
 
 class POToken(BaseModel):
@@ -102,53 +110,72 @@ class POTokenService:
     
     async def generate_token(self) -> POToken:
         """
-        Generate a new PO token using youtube-po-token-generator.
+        Generate a new PO token using youtube-po-token-generator with retry logic.
         
-        This calls the Node.js tool via subprocess.
+        This calls the Node.js tool via subprocess. Retries on failure with
+        exponential backoff.
         
         Returns:
             POToken: Newly generated PO token
             
         Raises:
-            RuntimeError: If generation fails
+            RuntimeError: If generation fails after all retries
             
         **Validates: Requirements 5.1**
         """
-        try:
-            # Run the Node.js generator
-            # The tool outputs JSON: {"visitorData": "...", "poToken": "..."}
-            result = await asyncio.get_event_loop().run_in_executor(
-                None,
-                self._run_generator
-            )
+        last_error = None
+        
+        for attempt in range(1, MAX_RETRIES + 1):
+            try:
+                logger.info(f"[POTokenService] Generating PO token (attempt {attempt}/{MAX_RETRIES})")
+                
+                # Run the Node.js generator
+                # The tool outputs JSON: {"visitorData": "...", "poToken": "..."}
+                result = await asyncio.get_event_loop().run_in_executor(
+                    None,
+                    self._run_generator
+                )
+                
+                if not result:
+                    raise RuntimeError("PO token generator returned empty result")
+                
+                # Parse the JSON output
+                data = json.loads(result)
+                
+                if "poToken" not in data or "visitorData" not in data:
+                    raise RuntimeError(f"Invalid generator output: {result}")
+                
+                # Create token with 12-hour expiry
+                expires_at = datetime.now() + timedelta(seconds=self.CACHE_TTL_SECONDS)
+                
+                token = POToken(
+                    token=data["poToken"],
+                    visitor_data=data["visitorData"],
+                    expires_at=expires_at
+                )
+                
+                logger.info(f"[POTokenService] Successfully generated PO token on attempt {attempt}")
+                return token
+                
+            except json.JSONDecodeError as e:
+                last_error = RuntimeError(f"Failed to parse PO token generator output: {e}")
+                logger.warning(f"[POTokenService] Attempt {attempt} failed - JSON parse error: {e}")
+            except RuntimeError as e:
+                last_error = e
+                logger.warning(f"[POTokenService] Attempt {attempt} failed: {e}")
+            except Exception as e:
+                last_error = RuntimeError(f"PO token generation failed: {e}")
+                logger.warning(f"[POTokenService] Attempt {attempt} failed with unexpected error: {e}")
             
-            if not result:
-                raise RuntimeError("PO token generator returned empty result")
-            
-            # Parse the JSON output
-            data = json.loads(result)
-            
-            if "poToken" not in data or "visitorData" not in data:
-                raise RuntimeError(f"Invalid generator output: {result}")
-            
-            # Create token with 12-hour expiry
-            expires_at = datetime.now() + timedelta(seconds=self.CACHE_TTL_SECONDS)
-            
-            token = POToken(
-                token=data["poToken"],
-                visitor_data=data["visitorData"],
-                expires_at=expires_at
-            )
-            
-            logger.info("[POTokenService] Successfully generated new PO token")
-            return token
-            
-        except json.JSONDecodeError as e:
-            logger.error(f"[POTokenService] Failed to parse generator output: {e}")
-            raise RuntimeError(f"Failed to parse PO token generator output: {e}")
-        except Exception as e:
-            logger.error(f"[POTokenService] Token generation failed: {e}")
-            raise RuntimeError(f"PO token generation failed: {e}")
+            # Calculate retry delay with exponential backoff
+            if attempt < MAX_RETRIES:
+                delay = min(INITIAL_RETRY_DELAY * (2 ** (attempt - 1)), MAX_RETRY_DELAY)
+                logger.info(f"[POTokenService] Retrying in {delay} seconds...")
+                await asyncio.sleep(delay)
+        
+        # All retries exhausted
+        logger.error(f"[POTokenService] All {MAX_RETRIES} attempts failed. Last error: {last_error}")
+        raise last_error or RuntimeError("PO token generation failed after all retries")
     
     def _run_generator(self) -> str:
         """

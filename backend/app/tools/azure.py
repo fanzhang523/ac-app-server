@@ -391,25 +391,25 @@ def stream_upload_from_url(
         
         # Track progress during download/upload
         total_downloaded = 0
-        last_progress_report = 0
+        last_milestone = 0  # Track last emitted milestone (0, 25, 50, 75)
         
         # Create a generator that yields chunks from the response with progress tracking
         def chunk_generator():
-            nonlocal total_downloaded, last_progress_report
+            nonlocal total_downloaded, last_milestone
             for chunk in response.iter_content(chunk_size=chunk_size):
                 if chunk:
                     total_downloaded += len(chunk)
                     if total_downloaded > max_size_bytes:
                         raise ValueError(f'File exceeds max size of {max_size_bytes} bytes')
                     
-                    # Report progress if callback provided (every 5% or so to avoid spam)
+                    # Report progress only at 25%, 50%, 75% milestones to prevent event flooding
                     if progress_callback and content_length > 0:
                         percentage = (total_downloaded / content_length) * 100
-                        # Report every 5% progress
-                        if percentage - last_progress_report >= 5 or percentage >= 100:
+                        current_milestone = int(percentage // 25) * 25
+                        if current_milestone > last_milestone and current_milestone < 100:
+                            last_milestone = current_milestone
                             try:
-                                progress_callback(total_downloaded, content_length, min(percentage, 100))
-                                last_progress_report = percentage
+                                progress_callback(total_downloaded, content_length, float(current_milestone))
                             except Exception as e:
                                 logger.warning(f"Progress callback error: {e}")
                     

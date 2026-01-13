@@ -219,12 +219,20 @@ async def connect_youtube_channel(
     # Log token data for debugging (without exposing actual tokens)
     logger.info(f"YouTube OAuth token exchange - has_access_token: {bool(access_token)}, has_refresh_token: {bool(refresh_token)}, expires_in: {expires_in}")
     
-    # Warn if no refresh token received - this means the user won't be able to refresh their token
+    # CRITICAL: Fail if no refresh token received
+    # Google only returns refresh_token on first authorization. If user previously authorized,
+    # they must revoke access at https://myaccount.google.com/permissions first.
     if not refresh_token:
-        logger.warning(
+        logger.error(
             f"No refresh_token received from Google OAuth for user {current_user.email}. "
-            "This may happen if the user previously authorized the app. "
-            "The user may need to revoke access at https://myaccount.google.com/permissions and reconnect."
+            "User must revoke access at https://myaccount.google.com/permissions and reconnect."
+        )
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "code": "NO_REFRESH_TOKEN",
+                "message": "YouTube authorization incomplete. Please go to https://myaccount.google.com/permissions, find 'Athleo' and click 'Remove Access', then try connecting again."
+            }
         )
     
     # Get channel info

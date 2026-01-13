@@ -508,19 +508,41 @@ async def process_url_upload_with_progress(
 ):
     """Background task to process URL upload with socket progress updates."""
     from app.models import User
+    import queue
+    import threading
     
     video_id = generate_video_id()
     file_ext = 'mp4'
     blob_path = f"{video_id}/{video_id}.{file_ext}"
     loop = asyncio.get_event_loop()
     
+    # Use a thread-safe queue to pass progress updates from sync thread to async context
+    progress_queue: queue.Queue = queue.Queue()
+    download_complete = threading.Event()
+    
+    async def progress_emitter():
+        """Async task that consumes progress queue and emits socket events"""
+        while not download_complete.is_set() or not progress_queue.empty():
+            try:
+                # Non-blocking check with small timeout
+                try:
+                    bytes_uploaded, total_bytes, percentage = progress_queue.get_nowait()
+                    logger.info(f"[URL Upload] Emitting progress from async context: {percentage}%")
+                    await upload_progress_manager.emit_upload_progress(upload_id, bytes_uploaded, total_bytes, percentage)
+                    logger.info(f"[URL Upload] Progress emission completed for {percentage}%")
+                except queue.Empty:
+                    await asyncio.sleep(0.1)  # Small sleep to prevent busy loop
+            except Exception as e:
+                logger.warning(f"[URL Upload] Progress emitter error: {e}")
+    
+    # Start progress emitter task
+    emitter_task = asyncio.create_task(progress_emitter())
+    
     try:
-        # Progress callback - emits socket events from sync context
+        # Progress callback - puts progress updates in queue (thread-safe)
         def on_progress(bytes_uploaded: int, total_bytes: int, percentage: float):
-            asyncio.run_coroutine_threadsafe(
-                upload_progress_manager.emit_upload_progress(upload_id, bytes_uploaded, total_bytes, percentage),
-                loop
-            )
+            logger.info(f"[URL Upload] on_progress called: {percentage}% ({bytes_uploaded}/{total_bytes} bytes)")
+            progress_queue.put((bytes_uploaded, total_bytes, percentage))
         
         # Detect platform type (YouTube, Google Drive, Dropbox, or direct URL)
         detection = detect_platform(url)
@@ -715,6 +737,15 @@ async def process_url_upload_with_progress(
     except Exception as e:
         logger.error(f"[URL upload error] - upload_id: {upload_id}, error: {str(e)}")
         await upload_progress_manager.emit_upload_error(upload_id, str(e))
+    finally:
+        # Signal download complete and wait for emitter to finish
+        download_complete.set()
+        try:
+            await asyncio.wait_for(emitter_task, timeout=2.0)
+        except asyncio.TimeoutError:
+            emitter_task.cancel()
+        except Exception:
+            pass
 
     
 @router.post("/videos/upload", response_model=UploadPublic)
