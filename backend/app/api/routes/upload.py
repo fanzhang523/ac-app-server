@@ -27,7 +27,7 @@ from app.api.utils.upload_utils import (
 from app.tools.azure import upload_file_to_blob_storage, upload_audio_to_blob_storage, get_audio_content_type, generate_upload_sas_url, smart_upload_from_url
 from app.tools.queue_service import get_queue_service, QueueType
 from app.tools.url_detector import detect_platform, CloudPlatform
-from app.tools.cloud_downloaders import YouTubeDownloader, YouTubeAuthenticatedDownloader, GoogleDriveDownloader, DropboxDownloader
+from app.tools.cloud_downloaders import GoogleDriveDownloader, DropboxDownloader
 from app.models import Video, VideoCreate, UploadPublic, UploadBase, VideoUpdate, UserRegister, ProcessingStatus, AudioCreate, VideoType
 from app.utils import (
     download_video_from_url, 
@@ -556,42 +556,14 @@ async def process_url_upload_with_progress(
         video_title = None
         
         if detection.platform == CloudPlatform.YOUTUBE:
-            # Use YouTube authenticated downloader with license/ownership verification
-            logger.info(f"[YouTube download] - upload_id: {upload_id}, video_id: {detection.video_id}")
-            
-            # Create a database session for ownership verification
-            with Session(engine) as db:
-                downloader = YouTubeAuthenticatedDownloader()
-                
-                # Use authenticated download with license and ownership checks
-                download_result = await downloader.download_with_auth(
-                    video_id=detection.video_id,
-                    blob_path=blob_path,
-                    container_name=BLOB_CONTAINER,
-                    user_id=user_id,
-                    session=db,
-                    progress_callback=on_progress
-                )
-                
-                if download_result.success:
-                    upload_result = {
-                        'success': True,
-                        'filename': download_result.filename,
-                        'size_bytes': download_result.size_bytes
-                    }
-                    video_title = download_result.title
-                    video_duration = download_result.duration_seconds
-                    logger.info(f"[YouTube download authorized] - license: {download_result.license_type}, ownership_verified: {download_result.ownership_verified}")
-                elif download_result.fallback:
-                    # Bot detection - provide YouTube Studio fallback
-                    fallback = download_result.fallback
-                    error_msg = f"YOUTUBE_STUDIO_FALLBACK:{fallback.studio_url}:{fallback.title}:{fallback.reason}"
-                    upload_result = {'success': False, 'error': error_msg}
-                    logger.info(f"[YouTube download fallback] - studio_url: {fallback.studio_url}")
-                else:
-                    # Authorization failed (not owner, not CC, etc.)
-                    upload_result = {'success': False, 'error': download_result.error}
-                    logger.info(f"[YouTube download denied] - reason: {download_result.error}")
+            # YouTube URLs should be handled by frontend - redirect to YouTube Studio
+            # Server-side YouTube downloads are blocked by bot detection in Azure
+            logger.info(f"[YouTube URL rejected] - upload_id: {upload_id}, video_id: {detection.video_id}")
+            await upload_progress_manager.emit_upload_error(
+                upload_id, 
+                "YOUTUBE_NOT_SUPPORTED:YouTube videos must be downloaded manually from YouTube Studio"
+            )
+            return
                 
         elif detection.platform == CloudPlatform.GOOGLE_DRIVE:
             # Use Google Drive downloader
