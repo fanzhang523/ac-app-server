@@ -152,6 +152,9 @@ class Settings(BaseSettings):
     # Google OAuth settings
     GOOGLE_CLIENT_ID: str | None = None
     GOOGLE_CLIENT_SECRET: str | None = None
+    
+    # YouTube Data API key (for public video info)
+    YOUTUBE_API_KEY: str | None = None
 
     # Cloud Video Download Settings
     # URL patterns for platform detection (configurable via environment)

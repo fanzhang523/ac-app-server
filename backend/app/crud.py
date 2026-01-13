@@ -92,7 +92,8 @@ def create_user_oauth(*, session: Session, user_create: UserCreateOAuth) -> User
         update={
             "hashed_password": get_password_hash(random_password),
             "signup_dt": datetime.now(),
-            "is_verified": True  # OAuth users are pre-verified
+            "is_verified": True,  # OAuth users are pre-verified
+            "has_password": False  # OAuth users don't have a real password
         }
     )
     session.add(db_obj)

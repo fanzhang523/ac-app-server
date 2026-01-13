@@ -1,17 +1,17 @@
 """OAuth authentication endpoints for TikTok and Google"""
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, Dict
 import httpx
 import logging
 from fastapi import APIRouter, HTTPException, status
 from fastapi.responses import RedirectResponse
-from pydantic import BaseModel, EmailStr
+from pydantic import BaseModel, EmailStr, Field
 
 from app import crud
-from app.api.deps import SessionDep
+from app.api.deps import SessionDep, CurrentUser
 from app.core import security
 from app.core.config import settings
-from app.models import Token, UserCreateOAuth
+from app.models import Token, UserCreateOAuth, Message
 
 logger = logging.getLogger(__name__)
 
@@ -157,12 +157,12 @@ async def get_oauth_state(provider: str) -> OAuthStateResponse:
     then include the returned state in the OAuth authorization URL.
     
     Args:
-        provider: OAuth provider name ('google' or 'tiktok')
+        provider: OAuth provider name ('google', 'tiktok', or 'youtube')
     
     Returns:
         OAuthStateResponse with the state parameter to use
     """
-    if provider not in ["google", "tiktok"]:
+    if provider not in ["google", "tiktok", "youtube"]:
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail=f"Invalid OAuth provider: {provider}"
@@ -691,4 +691,257 @@ async def google_oauth_authenticate(
         raise HTTPException(
             status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
             detail=f"Google OAuth authentication failed: {str(e)}"
+        )
+
+
+# =============================================================================
+# Password Setup for OAuth Users
+# =============================================================================
+
+class SetPasswordRequest(BaseModel):
+    """Request model for setting password for OAuth users"""
+    password: str = Field(min_length=8, max_length=40)
+
+
+@router.post("/auth/set-password")
+async def set_password_for_oauth_user(
+    request: SetPasswordRequest,
+    session: SessionDep,
+    current_user: CurrentUser
+) -> Message:
+    """
+    Allow OAuth users to set a password for email/password login.
+    
+    This enables OAuth users to also log in with email/password,
+    providing multiple login methods for the same account.
+    
+    **Validates: Requirements 10.2, 10.3, 10.6**
+    """
+    # Check if user already has a password set
+    if current_user.has_password:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail={
+                "code": "PASSWORD_EXISTS",
+                "message": "Password already set. Use 'Change Password' instead."
+            }
+        )
+    
+    # Hash and store the password
+    hashed_password = security.get_password_hash(request.password)
+    current_user.hashed_password = hashed_password
+    current_user.has_password = True
+    
+    session.add(current_user)
+    session.commit()
+    session.refresh(current_user)
+    
+    logger.info(f"Password set for OAuth user: {current_user.email}")
+    
+    return Message(message="Password set successfully. You can now log in with email and password.")
+
+
+
+# =============================================================================
+# YouTube SSO (Google OAuth + YouTube scope)
+# =============================================================================
+
+# YouTube OAuth scopes
+YOUTUBE_SCOPES = "openid email profile https://www.googleapis.com/auth/youtube.readonly"
+YOUTUBE_CHANNEL_URL = "https://www.googleapis.com/youtube/v3/channels"
+
+
+class YouTubeOAuthRequest(BaseModel):
+    """Request model for YouTube SSO token exchange"""
+    code: str
+    redirect_uri: str
+    state: str
+
+
+async def get_youtube_channel_info(access_token: str) -> dict:
+    """Get user's YouTube channel info"""
+    headers = {"Authorization": f"Bearer {access_token}"}
+    params = {
+        "part": "snippet",
+        "mine": "true"
+    }
+    
+    async with httpx.AsyncClient() as client:
+        response = await client.get(YOUTUBE_CHANNEL_URL, headers=headers, params=params)
+    
+    if response.status_code != 200:
+        logger.error(f"YouTube channel info failed: {response.text}")
+        return None
+    
+    data = response.json()
+    items = data.get("items", [])
+    
+    if not items:
+        return None
+    
+    channel = items[0]
+    snippet = channel.get("snippet", {})
+    
+    return {
+        "channel_id": channel.get("id"),
+        "channel_name": snippet.get("title"),
+        "channel_avatar": snippet.get("thumbnails", {}).get("default", {}).get("url")
+    }
+
+
+@router.post("/auth/oauth/youtube", response_model=Token)
+async def youtube_oauth_authenticate(
+    request: YouTubeOAuthRequest,
+    session: SessionDep
+) -> Token:
+    """
+    Authenticate user via YouTube SSO (Google OAuth + youtube.readonly scope).
+    
+    Creates user account AND YouTube connection atomically.
+    
+    **Validates: Requirements 1.2, 1.3, 1.4, 1.5, 11.3**
+    """
+    from app.models import YouTubeConnection
+    from datetime import timedelta
+    from sqlmodel import select
+    
+    try:
+        # Validate CSRF state parameter (use 'youtube' as provider for state validation)
+        try:
+            security.validate_oauth_state(request.state, "youtube")
+        except ValueError:
+            # Fall back to 'google' provider for backward compatibility
+            try:
+                security.validate_oauth_state(request.state, "google")
+            except ValueError as e:
+                logger.warning(f"Invalid YouTube OAuth state: {e}")
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail={
+                        "code": "INVALID_STATE",
+                        "message": "Invalid or expired state parameter. Please try again."
+                    }
+                )
+        
+        # Exchange code for access token (same as Google OAuth)
+        access_token = await exchange_google_code_for_token(
+            request.code,
+            request.redirect_uri
+        )
+        
+        # Get user info from Google
+        google_user = await get_google_user_info(access_token)
+        
+        # Get YouTube channel info
+        channel_info = await get_youtube_channel_info(access_token)
+        
+        logger.info(f"YouTube SSO for user: {google_user.email}, channel: {channel_info}")
+        
+        # Check if user exists by OAuth provider ID
+        user = crud.get_user_by_oauth_provider(
+            session=session,
+            provider="google",
+            provider_id=google_user.id
+        )
+        
+        if user:
+            # Existing OAuth user
+            logger.info(f"Existing YouTube SSO user: {user.email}")
+        else:
+            # Check if user exists by email
+            user = crud.get_user_by_email(session=session, email=google_user.email)
+            
+            if user:
+                # Link Google to existing account
+                logger.info(f"Linking YouTube SSO to existing user: {user.email}")
+                
+                if user.oauth_provider and user.oauth_provider != "google":
+                    raise HTTPException(
+                        status_code=status.HTTP_400_BAD_REQUEST,
+                        detail={
+                            "code": "ALREADY_LINKED",
+                            "provider": user.oauth_provider,
+                        }
+                    )
+                
+                user.oauth_provider = "google"
+                user.oauth_provider_id = google_user.id
+                if google_user.picture:
+                    user.avatar_url = google_user.picture
+                session.add(user)
+                session.commit()
+                session.refresh(user)
+            else:
+                # Create new user
+                logger.info(f"Creating new user from YouTube SSO: {google_user.email}")
+                
+                display_name = google_user.name or google_user.email.split('@')[0]
+                username_base = display_name.lower().replace(' ', '_').replace('.', '_')
+                username_base = ''.join(c for c in username_base if c.isalnum() or c == '_')
+                username = username_base
+                counter = 1
+                
+                while crud.get_user_by_username(session=session, username=username):
+                    username = f"{username_base}_{counter}"
+                    counter += 1
+                
+                user_create = UserCreateOAuth(
+                    email=google_user.email,
+                    full_name=display_name,
+                    is_verified=True,
+                    oauth_provider="google",
+                    oauth_provider_id=google_user.id,
+                    avatar_url=google_user.picture,
+                    username=username
+                )
+                
+                user = crud.create_user_oauth(session=session, user_create=user_create)
+        
+        # Create or update YouTube connection if channel info available
+        if channel_info:
+            existing_connection = session.exec(
+                select(YouTubeConnection).where(YouTubeConnection.user_id == user.id)
+            ).first()
+            
+            if existing_connection:
+                # Update existing connection
+                existing_connection.channel_id = channel_info["channel_id"]
+                existing_connection.channel_name = channel_info["channel_name"]
+                existing_connection.channel_avatar = channel_info["channel_avatar"]
+                existing_connection.access_token = access_token
+                # Note: refresh_token may not be returned on subsequent auths
+                existing_connection.token_expires_at = datetime.now() + timedelta(hours=1)
+                existing_connection.updated_at = datetime.now()
+                session.add(existing_connection)
+            else:
+                # Create new connection
+                youtube_connection = YouTubeConnection(
+                    user_id=user.id,
+                    channel_id=channel_info["channel_id"],
+                    channel_name=channel_info["channel_name"],
+                    channel_avatar=channel_info["channel_avatar"],
+                    access_token=access_token,
+                    refresh_token="",  # May not be available on SSO
+                    token_expires_at=datetime.now() + timedelta(hours=1),
+                    scopes="youtube.readonly"
+                )
+                session.add(youtube_connection)
+            
+            session.commit()
+        
+        # Generate JWT token
+        jwt_token = security.create_access_token(
+            subject=user.id,
+            expires_delta=timedelta(minutes=settings.ACCESS_TOKEN_EXPIRE_MINUTES)
+        )
+        
+        return Token(access_token=jwt_token, token_type="bearer")
+        
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"YouTube SSO error: {str(e)}")
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=f"YouTube SSO authentication failed: {str(e)}"
         )

@@ -290,3 +290,220 @@ def format_filename(filename):
     modified_filename = modified_name + extension
     return modified_filename
     
+
+
+# =============================================================================
+# Error Response Formatter
+# =============================================================================
+
+@dataclass
+class SanitizedError:
+    """Sanitized error response for frontend."""
+    code: str
+    message: str
+    action: str | None = None  # Suggested user action
+
+
+# Error code to user-friendly message mapping
+ERROR_MESSAGES: dict[str, SanitizedError] = {
+    # OAuth Errors
+    "INVALID_STATE": SanitizedError(
+        code="INVALID_STATE",
+        message="Session expired. Please try again.",
+        action="refresh"
+    ),
+    "OAUTH_FAILED": SanitizedError(
+        code="OAUTH_FAILED",
+        message="Could not connect to the service. Please try again.",
+        action="retry"
+    ),
+    "ALREADY_LINKED": SanitizedError(
+        code="ALREADY_LINKED",
+        message="Your account is already linked to another provider.",
+        action="use_existing"
+    ),
+    "TOKEN_EXCHANGE_FAILED": SanitizedError(
+        code="TOKEN_EXCHANGE_FAILED",
+        message="Authentication failed. Please try again.",
+        action="retry"
+    ),
+    
+    # YouTube API Errors
+    "VIDEO_NOT_FOUND": SanitizedError(
+        code="VIDEO_NOT_FOUND",
+        message="Video not found. Please check the URL.",
+        action="check_url"
+    ),
+    "QUOTA_EXCEEDED": SanitizedError(
+        code="QUOTA_EXCEEDED",
+        message="Service temporarily unavailable. Please try again later.",
+        action="wait"
+    ),
+    "INVALID_URL": SanitizedError(
+        code="INVALID_URL",
+        message="Invalid YouTube URL. Please enter a valid video link.",
+        action="check_url"
+    ),
+    "VIDEO_PRIVATE": SanitizedError(
+        code="VIDEO_PRIVATE",
+        message="This video is private and cannot be accessed.",
+        action=None
+    ),
+    
+    # Download Errors
+    "BOT_DETECTED": SanitizedError(
+        code="BOT_DETECTED",
+        message="YouTube requires manual download.",
+        action="use_studio"
+    ),
+    "TOKEN_FAILED": SanitizedError(
+        code="TOKEN_FAILED",
+        message="Download preparation failed. Please try again.",
+        action="retry"
+    ),
+    "NETWORK_ERROR": SanitizedError(
+        code="NETWORK_ERROR",
+        message="Download failed due to network issues. Please try again.",
+        action="retry"
+    ),
+    "VIDEO_TOO_LARGE": SanitizedError(
+        code="VIDEO_TOO_LARGE",
+        message="Video exceeds the maximum size limit.",
+        action="trim_video"
+    ),
+    
+    # YouTube Connection Errors
+    "ALREADY_CONNECTED": SanitizedError(
+        code="ALREADY_CONNECTED",
+        message="YouTube channel already connected. Disconnect first to connect a different channel.",
+        action="disconnect_first"
+    ),
+    "NOT_CONNECTED": SanitizedError(
+        code="NOT_CONNECTED",
+        message="No YouTube channel connected.",
+        action="connect"
+    ),
+    "TOKEN_EXPIRED": SanitizedError(
+        code="TOKEN_EXPIRED",
+        message="YouTube authentication expired. Please reconnect your channel.",
+        action="reconnect"
+    ),
+    
+    # Ownership Errors
+    "NOT_OWNER": SanitizedError(
+        code="NOT_OWNER",
+        message="You do not own this video. Only video owners can download standard license videos.",
+        action=None
+    ),
+    
+    # Password Errors
+    "PASSWORD_TOO_SHORT": SanitizedError(
+        code="PASSWORD_TOO_SHORT",
+        message="Password must be at least 8 characters.",
+        action="fix_input"
+    ),
+    "PASSWORD_EXISTS": SanitizedError(
+        code="PASSWORD_EXISTS",
+        message="Password already set. Use 'Change Password' instead.",
+        action="change_password"
+    ),
+    
+    # Generic Errors
+    "INTERNAL_ERROR": SanitizedError(
+        code="INTERNAL_ERROR",
+        message="An unexpected error occurred. Please try again.",
+        action="retry"
+    ),
+}
+
+# Patterns to detect and sanitize sensitive information
+SENSITIVE_PATTERNS = [
+    # Stack traces
+    (r'File ".*?", line \d+', '[internal]'),
+    (r'Traceback \(most recent call last\):.*', '[internal error]'),
+    # Internal paths
+    (r'/app/.*?\.py', '[internal]'),
+    (r'/usr/.*?\.py', '[internal]'),
+    # Database errors
+    (r'psycopg.*?Error:.*', 'Database error'),
+    (r'sqlalchemy.*?Error:.*', 'Database error'),
+    # API keys and tokens
+    (r'(api[_-]?key|token|secret|password)[=:]\s*["\']?[\w-]+["\']?', '[redacted]'),
+    (r'Bearer\s+[\w.-]+', 'Bearer [redacted]'),
+]
+
+
+def sanitize_error_message(error: str) -> str:
+    """
+    Remove sensitive information from error messages.
+    
+    **Validates: Requirements 8.5, 8.6**
+    """
+    if not error:
+        return "An error occurred"
+    
+    sanitized = error
+    for pattern, replacement in SENSITIVE_PATTERNS:
+        sanitized = re.sub(pattern, replacement, sanitized, flags=re.IGNORECASE | re.DOTALL)
+    
+    # Truncate very long messages
+    if len(sanitized) > 200:
+        sanitized = sanitized[:197] + "..."
+    
+    return sanitized
+
+
+def get_error_code_from_message(error: str) -> str:
+    """Detect error code from error message content."""
+    error_lower = error.lower()
+    
+    if "video not found" in error_lower or "video unavailable" in error_lower:
+        return "VIDEO_NOT_FOUND"
+    if "private" in error_lower:
+        return "VIDEO_PRIVATE"
+    if "sign in" in error_lower or "bot" in error_lower or "captcha" in error_lower:
+        return "BOT_DETECTED"
+    if "403" in error_lower or "forbidden" in error_lower:
+        return "BOT_DETECTED"
+    if "quota" in error_lower or "rate limit" in error_lower:
+        return "QUOTA_EXCEEDED"
+    if "size" in error_lower and "exceed" in error_lower:
+        return "VIDEO_TOO_LARGE"
+    if "network" in error_lower or "timeout" in error_lower:
+        return "NETWORK_ERROR"
+    if "state" in error_lower and "invalid" in error_lower:
+        return "INVALID_STATE"
+    if "password" in error_lower and "short" in error_lower:
+        return "PASSWORD_TOO_SHORT"
+    
+    return "INTERNAL_ERROR"
+
+
+def format_error_response(
+    error: str | Exception,
+    code: str | None = None
+) -> dict[str, Any]:
+    """
+    Format an error into a sanitized response for the frontend.
+    
+    **Validates: Requirements 8.5, 8.6**
+    """
+    error_str = str(error) if isinstance(error, Exception) else error
+    
+    if not code:
+        code = get_error_code_from_message(error_str)
+    
+    if code in ERROR_MESSAGES:
+        sanitized = ERROR_MESSAGES[code]
+        response = {"code": sanitized.code, "message": sanitized.message}
+        if sanitized.action:
+            response["action"] = sanitized.action
+    else:
+        response = {
+            "code": "INTERNAL_ERROR",
+            "message": "An unexpected error occurred. Please try again.",
+            "action": "retry"
+        }
+    
+    logging.debug(f"Error formatted: {code} - Original: {error_str[:100]}")
+    return response

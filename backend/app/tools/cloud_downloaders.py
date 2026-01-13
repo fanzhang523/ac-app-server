@@ -52,30 +52,16 @@ class YouTubeDownloader:
     - Format selection (MP4, ≤1080p)
     - Size limit enforcement
     - Progress callback integration
-    - Cookie-based authentication (required for most videos)
-    
-    Note: YouTube requires cookies to avoid bot detection in server environments.
-    Set YOUTUBE_COOKIES_PATH in settings to point to a Netscape-format cookies.txt file.
-    Export cookies using browser extensions like "Get cookies.txt" or yt-dlp's --cookies-from-browser.
     """
     
-    def __init__(self, max_size_bytes: int = None, cookies_path: str = None):
+    def __init__(self, max_size_bytes: int = None):
         self.max_size_bytes = max_size_bytes or (settings.CLOUD_DOWNLOAD_MAX_SIZE_MB * 1024 * 1024)
-        
-        # Cookie file path for YouTube authentication
-        self.cookies_path = cookies_path or getattr(settings, 'YOUTUBE_COOKIES_PATH', None)
-        
         self.ydl_opts = {
             'format': 'best[ext=mp4][height<=1080]/best[ext=mp4]/best',
             'quiet': True,
             'no_warnings': True,
             'extract_flat': False,
         }
-        
-        # Add cookies if configured
-        if self.cookies_path and os.path.exists(self.cookies_path):
-            self.ydl_opts['cookiefile'] = self.cookies_path
-            logger.info(f"[YouTubeDownloader] Using cookies from: {self.cookies_path}")
     
     def get_video_info(self, url: str) -> VideoInfo:
         """
@@ -129,8 +115,8 @@ class YouTubeDownloader:
                 raise ValueError("Video is private or age-restricted")
             elif 'unavailable' in error_msg or 'not available' in error_msg:
                 raise ValueError("Video not found or unavailable")
-            elif 'sign in' in error_msg or 'login' in error_msg or 'bot' in error_msg:
-                raise ValueError("YouTube requires authentication. Please use a direct video URL or upload the file directly.")
+            elif 'sign in' in error_msg or 'login' in error_msg:
+                raise ValueError("Video requires authentication")
             else:
                 raise ValueError(f"Failed to get video info: {str(e)}")
     
@@ -617,3 +603,541 @@ def get_downloader_for_platform(platform: str):
         raise ValueError(f"Unsupported platform: {platform}")
     
     return downloaders[platform]()
+
+
+# =============================================================================
+# YouTube Authenticated Downloader
+# =============================================================================
+
+@dataclass
+class YouTubeStudioFallback:
+    """Fallback data when automated download fails."""
+    video_id: str
+    studio_url: str
+    title: str
+    reason: str
+
+
+@dataclass
+class AuthenticatedDownloadResult(DownloadResult):
+    """Extended result for authenticated downloads."""
+    fallback: Optional[YouTubeStudioFallback] = None
+    license_type: Optional[str] = None
+    ownership_verified: Optional[bool] = None
+
+
+class YouTubeAuthenticatedDownloader:
+    """
+    Enhanced YouTube downloader with PO token support and ownership verification.
+    
+    Features:
+    - License detection (Creative Commons vs Standard)
+    - Ownership verification via YouTube Data API
+    - PO token integration for bot detection bypass
+    - Fallback to YouTube Studio guide on failure
+    
+    **Validates: Requirements 6.1, 6.2, 6.3, 6.4**
+    """
+    
+    def __init__(self, max_size_bytes: int = None):
+        self.max_size_bytes = max_size_bytes or (settings.CLOUD_DOWNLOAD_MAX_SIZE_MB * 1024 * 1024)
+        self.base_downloader = YouTubeDownloader(max_size_bytes)
+    
+    async def check_download_authorization(
+        self,
+        video_id: str,
+        user_id: Optional[int] = None,
+        session = None
+    ) -> dict:
+        """
+        Check if download is authorized based on license and ownership.
+        
+        Args:
+            video_id: YouTube video ID
+            user_id: Optional user ID for ownership check
+            session: Database session for ownership verification
+            
+        Returns:
+            dict with keys:
+                - authorized: bool
+                - reason: str (why authorized or not)
+                - license_type: str
+                - requires_ownership: bool
+                - ownership_verified: bool (if checked)
+                
+        **Validates: Requirements 3.2, 3.3, 4.1, 6.1**
+        """
+        
+        # Get video info including license
+        try:
+            # We need to call the endpoint logic directly
+            video_info = await self._get_video_license(video_id)
+        except Exception as e:
+            logger.error(f"[YouTube Auth] Failed to get video info: {e}")
+            return {
+                "authorized": False,
+                "reason": f"Failed to check video: {str(e)}",
+                "license_type": None,
+                "requires_ownership": True,
+                "ownership_verified": False
+            }
+        
+        license_type = video_info.get("license", "youtube")
+        is_creative_commons = license_type == "creativeCommon"
+        
+        # Creative Commons videos are always authorized
+        if is_creative_commons:
+            logger.info(f"[YouTube Auth] Video {video_id} is Creative Commons - authorized")
+            return {
+                "authorized": True,
+                "reason": "Creative Commons license - download authorized",
+                "license_type": license_type,
+                "requires_ownership": False,
+                "ownership_verified": False
+            }
+        
+        # Standard license requires ownership verification
+        if not user_id or not session:
+            return {
+                "authorized": False,
+                "reason": "Standard license video requires ownership verification",
+                "license_type": license_type,
+                "requires_ownership": True,
+                "ownership_verified": False
+            }
+        
+        # Check ownership
+        ownership_result = await self._verify_ownership(video_id, user_id, session)
+        
+        if ownership_result.get("is_owner"):
+            logger.info(f"[YouTube Auth] Video {video_id} ownership verified for user {user_id}")
+            return {
+                "authorized": True,
+                "reason": "Ownership verified - download authorized",
+                "license_type": license_type,
+                "requires_ownership": True,
+                "ownership_verified": True
+            }
+        else:
+            error = ownership_result.get("error", "You do not own this video")
+            logger.info(f"[YouTube Auth] Video {video_id} ownership NOT verified: {error}")
+            return {
+                "authorized": False,
+                "reason": error,
+                "license_type": license_type,
+                "requires_ownership": True,
+                "ownership_verified": False
+            }
+    
+    async def _get_video_license(self, video_id: str) -> dict:
+        """Get video license info from YouTube Data API."""
+        import httpx
+        
+        api_key = settings.YOUTUBE_API_KEY or settings.GOOGLE_CLIENT_ID
+        logger.info(f"[YouTube Auth] API key: {api_key}")
+        if not api_key:
+            raise ValueError("YouTube API key not configured")
+        
+        params = {
+            "part": "snippet,status",
+            "id": video_id,
+            "key": api_key
+        }
+        
+        async with httpx.AsyncClient() as client:
+            response = await client.get(
+                "https://www.googleapis.com/youtube/v3/videos",
+                params=params
+            )
+        
+        if response.status_code != 200:
+            raise ValueError(f"YouTube API error: {response.status_code}")
+        
+        data = response.json()
+        items = data.get("items", [])
+        
+        if not items:
+            raise ValueError("Video not found")
+        
+        video = items[0]
+        snippet = video.get("snippet", {})
+        status = video.get("status", {})
+        
+        return {
+            "video_id": video_id,
+            "title": snippet.get("title", "Unknown"),
+            "channel_name": snippet.get("channelTitle", "Unknown"),
+            "license": status.get("license", "youtube")
+        }
+    
+    async def _verify_ownership(self, video_id: str, user_id: int, session) -> dict:
+        """Verify video ownership for a user."""
+        from sqlmodel import select
+        from app.models import YouTubeConnection
+        
+        # Get user's YouTube connection
+        connection = session.exec(
+            select(YouTubeConnection).where(YouTubeConnection.user_id == user_id)
+        ).first()
+        
+        if not connection:
+            return {
+                "is_owner": False,
+                "error": "YouTube channel not connected. Please connect your YouTube channel first."
+            }
+        
+        # Use the verify_video_ownership logic from youtube.py
+        from app.api.routes.youtube import verify_video_ownership as verify_fn
+        
+        # Create a mock current_user object
+        class MockUser:
+            def __init__(self, id):
+                self.id = id
+        
+        mock_user = MockUser(user_id)
+        
+        try:
+            result = await verify_fn(video_id, session, mock_user)
+            return {
+                "is_owner": result.is_owner,
+                "channel_name": result.channel_name,
+                "error": result.error
+            }
+        except Exception as e:
+            logger.error(f"[YouTube Auth] Ownership verification failed: {e}")
+            return {
+                "is_owner": False,
+                "error": str(e)
+            }
+    
+    async def download_with_auth(
+        self,
+        video_id: str,
+        blob_path_prefix: str,
+        container_name: str,
+        user_id: Optional[int] = None,
+        session = None,
+        progress_callback: Optional[Callable[[int, int, float], None]] = None
+    ) -> AuthenticatedDownloadResult:
+        """
+        Download YouTube video with authentication and authorization checks.
+        
+        Flow:
+        1. Check license type
+        2. If standard license, verify ownership
+        3. Get PO token
+        4. Attempt download with PO token
+        5. On failure, provide YouTube Studio fallback
+        
+        Args:
+            video_id: YouTube video ID
+            blob_path_prefix: Destination path prefix in Azure (extension will be appended)
+            container_name: Azure container name
+            user_id: User ID for ownership verification
+            session: Database session
+            progress_callback: Optional progress callback
+            
+        Returns:
+            AuthenticatedDownloadResult with download status and fallback info
+            
+        **Validates: Requirements 6.1, 6.2, 6.3, 6.4, 6.5**
+        """
+        url = f"https://www.youtube.com/watch?v={video_id}"
+        
+        # Step 1: Check authorization
+        auth_result = await self.check_download_authorization(video_id, user_id, session)
+        
+        if not auth_result["authorized"]:
+            return AuthenticatedDownloadResult(
+                success=False,
+                error=auth_result["reason"],
+                license_type=auth_result.get("license_type"),
+                ownership_verified=auth_result.get("ownership_verified", False)
+            )
+        
+        # Step 2: Get PO token
+        from app.tools.po_token_service import get_po_token_service
+        
+        po_token = None
+        visitor_data = None
+        
+        try:
+            po_service = get_po_token_service()
+            token_data = await po_service.get_token()
+            po_token = token_data.token
+            visitor_data = token_data.visitor_data
+            logger.info(f"[YouTube Auth] Got PO token for download")
+        except Exception as e:
+            logger.warning(f"[YouTube Auth] Failed to get PO token: {e}")
+            # Continue without PO token - may still work for some videos
+        
+        # Step 3: Attempt download with PO token
+        try:
+            result = await self._download_with_po_token(
+                url=url,
+                blob_path_prefix=blob_path_prefix,
+                container_name=container_name,
+                po_token=po_token,
+                visitor_data=visitor_data,
+                progress_callback=progress_callback
+            )
+            
+            if result.success:
+                return AuthenticatedDownloadResult(
+                    success=True,
+                    filename=result.filename,
+                    size_bytes=result.size_bytes,
+                    duration_seconds=result.duration_seconds,
+                    title=result.title,
+                    license_type=auth_result.get("license_type"),
+                    ownership_verified=auth_result.get("ownership_verified", False)
+                )
+            
+            # Download failed - check if it's bot detection
+            error_lower = (result.error or "").lower()
+            is_bot_detection = any(term in error_lower for term in [
+                "sign in", "bot", "captcha", "verify", "403", "forbidden"
+            ])
+            
+            if is_bot_detection:
+                # Invalidate PO token and provide fallback
+                try:
+                    await po_service.invalidate_token()
+                except:
+                    pass
+                
+                return self._create_fallback_result(
+                    video_id=video_id,
+                    title=result.title or "Unknown",
+                    reason="YouTube requires manual download due to bot detection",
+                    auth_result=auth_result
+                )
+            
+            # Other error - return as-is
+            return AuthenticatedDownloadResult(
+                success=False,
+                error=result.error,
+                license_type=auth_result.get("license_type"),
+                ownership_verified=auth_result.get("ownership_verified", False)
+            )
+            
+        except Exception as e:
+            logger.error(f"[YouTube Auth] Download failed: {e}")
+            
+            # Provide fallback if ownership was verified
+            if auth_result.get("ownership_verified"):
+                return self._create_fallback_result(
+                    video_id=video_id,
+                    title="Unknown",
+                    reason=f"Download failed: {str(e)}",
+                    auth_result=auth_result
+                )
+            
+            return AuthenticatedDownloadResult(
+                success=False,
+                error=str(e),
+                license_type=auth_result.get("license_type"),
+                ownership_verified=auth_result.get("ownership_verified", False)
+            )
+    
+    async def _download_with_po_token(
+        self,
+        url: str,
+        blob_path_prefix: str,
+        container_name: str,
+        po_token: Optional[str],
+        visitor_data: Optional[str],
+        progress_callback: Optional[Callable[[int, int, float], None]] = None
+    ) -> DownloadResult:
+        """
+        Download video using yt-dlp with PO token.
+        
+        Args:
+            url: YouTube video URL
+            blob_path_prefix: Destination path prefix in Azure (extension will be appended)
+            container_name: Azure container name
+            po_token: PO token for authentication
+            visitor_data: Visitor data for authentication
+            progress_callback: Progress callback
+            
+        Returns:
+            DownloadResult
+        """
+        import tempfile
+        import os
+        from azure.storage.blob import ContentSettings
+        from app.tools.azure import get_blob_service_client_account_key
+        
+        # Build yt-dlp options with PO token
+        ydl_opts = {
+            'format': 'best[ext=mp4][height<=1080]/best[ext=mp4]/best',
+            'quiet': True,
+            'no_warnings': True,
+            'extract_flat': False,
+        }
+
+        video_info = self.get_video_info(url)
+        
+        # Add PO token if available
+        if po_token and visitor_data:
+            ydl_opts['extractor_args'] = {
+                'youtube': {
+                    'player_client': ['mweb'],
+                    'po_token': [f'mweb.gvs+{po_token}'],
+                }
+            }
+            # Set visitor data as cookie
+            ydl_opts['http_headers'] = {
+                'X-Youtube-Identity-Token': visitor_data
+            }
+        
+        # Get video info first
+        try:
+            info_opts = {**ydl_opts, 'skip_download': True}
+            with yt_dlp.YoutubeDL(info_opts) as ydl:
+                info = ydl.extract_info(url, download=False)
+                if not info:
+                    return DownloadResult(success=False, error="Video not found")
+                
+                title = info.get('title', 'Untitled')
+                duration = info.get('duration')
+                filesize = info.get('filesize') or info.get('filesize_approx')
+                
+                if filesize and filesize > self.max_size_bytes:
+                    return DownloadResult(
+                        success=False,
+                        error=f"Video exceeds maximum size of {settings.CLOUD_DOWNLOAD_MAX_SIZE_MB}MB",
+                        title=title
+                    )
+        except yt_dlp.utils.DownloadError as e:
+            return DownloadResult(success=False, error=str(e))
+        
+        file_ext = video_info.ext.lower() if video_info.ext else 'mp4'
+        blob_path = f"{blob_path_prefix}.{file_ext}" # blob_path is not used in this method
+        # Download to temp file
+        temp_dir = tempfile.mkdtemp()
+        temp_path = os.path.join(temp_dir, f'video.{file_ext}')
+        
+        downloaded_bytes = 0
+        total_bytes = filesize or 0
+        
+        def yt_progress_hook(d):
+            nonlocal downloaded_bytes, total_bytes
+            if d['status'] == 'downloading':
+                downloaded_bytes = d.get('downloaded_bytes', 0)
+                total_bytes = d.get('total_bytes') or d.get('total_bytes_estimate') or total_bytes
+                
+                if total_bytes > 0 and progress_callback:
+                    percentage = (downloaded_bytes / total_bytes) * 100
+                    try:
+                        progress_callback(downloaded_bytes, total_bytes, percentage)
+                    except Exception as e:
+                        logger.warning(f"Progress callback error: {e}")
+        
+        download_opts = {
+            **ydl_opts,
+            'outtmpl': temp_path,
+            'progress_hooks': [yt_progress_hook],
+        }
+        
+        try:
+            with yt_dlp.YoutubeDL(download_opts) as ydl:
+                logger.info(f"[YouTube Auth] Starting download: {url}")
+                ydl.download([url])
+            
+            # Check actual file size
+            actual_size = os.path.getsize(temp_path)
+            if actual_size > self.max_size_bytes:
+                return DownloadResult(
+                    success=False,
+                    error=f"Video exceeds maximum size of {settings.CLOUD_DOWNLOAD_MAX_SIZE_MB}MB",
+                    title=title
+                )
+            
+            # Upload to Azure
+            logger.info(f"[YouTube Auth] Uploading to Azure: {blob_path}")
+            blob_service_client = get_blob_service_client_account_key()
+            blob_client = blob_service_client.get_blob_client(
+                container=container_name,
+                blob=blob_path
+            )
+
+            content_type_map = {
+                'mp4': 'video/mp4',
+                'mov': 'video/quicktime',
+                'avi': 'video/x-msvideo',
+                'mkv': 'video/x-matroska',
+                'webm': 'video/webm',
+            }
+            content_type = content_type_map.get(file_ext, 'video/mp4')
+            
+            with open(temp_path, 'rb') as f:
+                blob_client.upload_blob(
+                    f,
+                    overwrite=True,
+                    content_settings=ContentSettings(content_type=content_type),
+                    max_concurrency=4
+                )
+            
+            if progress_callback:
+                try:
+                    progress_callback(actual_size, actual_size, 100.0)
+                except:
+                    pass
+            
+            logger.info(f"[YouTube Auth] Download complete: {blob_path}")
+            
+            return DownloadResult(
+                success=True,
+                filename=f"{title}.{file_ext}",
+                size_bytes=actual_size,
+                duration_seconds=duration,
+                title=title,
+                file_extension=file_ext,
+                blob_path=blob_path
+            )
+            
+        except yt_dlp.utils.DownloadError as e:
+            logger.error(f"[YouTube Auth] Download error: {e}")
+            return DownloadResult(success=False, error=str(e), title=title)
+        except Exception as e:
+            logger.error(f"[YouTube Auth] Unexpected error: {e}")
+            return DownloadResult(success=False, error=str(e), title=title)
+        finally:
+            # Cleanup
+            try:
+                if os.path.exists(temp_path):
+                    os.remove(temp_path)
+                if os.path.exists(temp_dir):
+                    os.rmdir(temp_dir)
+            except:
+                pass
+    
+    def _create_fallback_result(
+        self,
+        video_id: str,
+        title: str,
+        reason: str,
+        auth_result: dict
+    ) -> AuthenticatedDownloadResult:
+        """
+        Create a fallback result with YouTube Studio link.
+        
+        **Validates: Requirements 6.5, 7.1, 7.3**
+        """
+        studio_url = f"https://studio.youtube.com/video/{video_id}/edit"
+        
+        fallback = YouTubeStudioFallback(
+            video_id=video_id,
+            studio_url=studio_url,
+            title=title,
+            reason=reason
+        )
+        
+        return AuthenticatedDownloadResult(
+            success=False,
+            error=reason,
+            fallback=fallback,
+            license_type=auth_result.get("license_type"),
+            ownership_verified=auth_result.get("ownership_verified", False)
+        )
