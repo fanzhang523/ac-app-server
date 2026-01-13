@@ -14,14 +14,14 @@ def read_products(
     session: SessionDep, skip: int = 0, limit: int = 100
 ) -> Any:
     """
-    Retrieve all products from the database.
+    Retrieve all active products from the database (excludes soft-deleted).
     """
-    # Count total products
-    count_statement = select(func.count()).select_from(Product)
+    # Count total active products (date_deleted IS NULL)
+    count_statement = select(func.count()).select_from(Product).where(Product.date_deleted == None)
     count = session.exec(count_statement).one()
 
-    # Get products with pagination
-    statement = select(Product).offset(skip).limit(limit)
+    # Get active products with pagination
+    statement = select(Product).where(Product.date_deleted == None).offset(skip).limit(limit)
     products = session.exec(statement).all()
 
     return ProductsPublic(data=products, count=count)
@@ -30,11 +30,12 @@ def read_products(
 @router.get("/{product_id}", response_model=ProductPublic)
 def read_product(session: SessionDep, product_id: str) -> Any:
     """
-    Get a specific product by ID.
+    Get a specific product by ID (excludes soft-deleted).
     """
+    from fastapi import HTTPException
+
     product = session.get(Product, product_id)
-    if not product:
-        from fastapi import HTTPException
+    if not product or product.date_deleted is not None:
         raise HTTPException(status_code=404, detail="Product not found")
-    
+
     return product

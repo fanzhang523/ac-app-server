@@ -23,6 +23,8 @@ from app.api.routes import (
     folders,
     oauth,
     cloud_download,
+    stripe,
+    invoices,
 )
 
 api_router = APIRouter()
@@ -48,3 +50,5 @@ api_router.include_router(published.router, prefix="/published", tags=["publishe
 api_router.include_router(products.router, prefix="/products", tags=["products"])
 api_router.include_router(oauth.router, tags=["oauth"])
 api_router.include_router(cloud_download.router, tags=["cloud-download"])
+api_router.include_router(stripe.router, prefix="/stripe", tags=["stripe"])
+api_router.include_router(invoices.router, prefix="/invoices", tags=["invoices"])
