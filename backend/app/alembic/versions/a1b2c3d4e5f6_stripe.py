@@ -8,6 +8,70 @@ Stripe Test Mode Price IDs:
 - Pro Monthly (USD $20/month): price_1Soo56ADjKt4uvi6fchQztLz
 - Pro Yearly Early Bird (USD $99/year): price_1Soo5VADjKt4uvi67LsKsWXr
 - Pro Lifetime Early Bird (USD $299 one-time): price_1Soo7PADjKt4uvi6fBx5vIS9
+
+Product Seed Data (run manually after migration):
+--------------------------------------------------------------------------------
+-- Features JSON structure:
+-- - long_video_clips: number of clips per session (null = unlimited)
+-- - athleo_vision_days: free trial days for AI features (null = unlimited)
+-- - watermark: true = has watermark, false = no watermark
+-- - storage_days: days before old videos are inaccessible (null = unlimited)
+-- - storage_gb: storage limit in GB (null = unlimited)
+-- - link_upload: can upload from YouTube, Google Drive, etc.
+-- - max_spots: limited availability (null = unlimited)
+
+-- FREE TIER
+INSERT INTO product (id, name, stripe_product_id, stripe_price_id, price_per_billing, billing_frequency, features, date_deleted)
+VALUES (
+    gen_random_uuid(),
+    'Free',
+    NULL,
+    NULL,
+    0,
+    NULL,
+    '{"long_video_clips": 3, "athleo_vision_days": 7, "watermark": true, "storage_days": 30, "storage_gb": null, "link_upload": false, "max_spots": null}',
+    NULL
+);
+
+-- PRO MONTHLY ($20/month)
+INSERT INTO product (id, name, stripe_product_id, stripe_price_id, price_per_billing, billing_frequency, features, date_deleted)
+VALUES (
+    gen_random_uuid(),
+    'Pro Monthly',
+    NULL,
+    'price_1Soo56ADjKt4uvi6fchQztLz',  -- Replace with production price ID
+    20.0,
+    'monthly',
+    '{"long_video_clips": null, "athleo_vision_days": null, "watermark": false, "storage_days": null, "storage_gb": 100, "link_upload": true, "max_spots": null}',
+    NULL
+);
+
+-- PRO YEARLY - EARLY BIRD ($99/year)
+INSERT INTO product (id, name, stripe_product_id, stripe_price_id, price_per_billing, billing_frequency, features, date_deleted)
+VALUES (
+    gen_random_uuid(),
+    'Pro Yearly (Early Bird)',
+    NULL,
+    'price_1Soo5VADjKt4uvi67LsKsWXr',  -- Replace with production price ID
+    99.0,
+    'yearly',
+    '{"long_video_clips": null, "athleo_vision_days": null, "watermark": false, "storage_days": null, "storage_gb": 100, "link_upload": true, "max_spots": null}',
+    NULL
+);
+
+-- PRO LIFETIME - EARLY BIRD ($299 one-time, limited to 50 spots)
+INSERT INTO product (id, name, stripe_product_id, stripe_price_id, price_per_billing, billing_frequency, features, date_deleted)
+VALUES (
+    gen_random_uuid(),
+    'Pro Lifetime (Early Bird)',
+    NULL,
+    'price_1Soo7PADjKt4uvi6fBx5vIS9',  -- Replace with production price ID
+    299.0,
+    'lifetime',
+    '{"long_video_clips": null, "athleo_vision_days": null, "watermark": false, "storage_days": null, "storage_gb": 100, "link_upload": true, "max_spots": 50}',
+    NULL
+);
+--------------------------------------------------------------------------------
 """
 from alembic import op
 import sqlalchemy as sa
