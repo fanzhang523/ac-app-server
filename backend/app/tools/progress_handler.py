@@ -525,7 +525,6 @@ class ProgressHandler:
     
     async def start_progress_consumer(self, max_retries: int = 3):
         """Start consuming progress updates from Redis Queue with improved error handling"""
-        logger.info(f"Starting progress consumer for queue: {self.progress_queue}")
         retry_count = 0
         
         while True:
