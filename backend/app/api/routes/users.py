@@ -179,6 +179,15 @@ def read_user_me(session: SessionDep, current_user: CurrentUser) -> Any:
     else:
         user_dict["product_name"] = None
 
+    # Check if user has ever had a trial (any CONVERSION record means they used their trial)
+    conversion_record = session.exec(
+        select(UserProductHistory)
+        .where(UserProductHistory.user_id == current_user.id)
+        .where(UserProductHistory.change_type == SubscriptionChangeType.CONVERSION)
+        .limit(1)
+    ).first()
+    user_dict["has_used_trial"] = conversion_record is not None
+
     # Convert teams to TeamPublic format and add to user dict
     teams = []
     for team, membership in results:
@@ -672,9 +681,17 @@ def upgrade_product(
                     "product_id": str(upgrade_request.product_id),
                 },
             }
-            # Add 7-day free trial for subscriptions only
+            # Add 7-day free trial for subscriptions only IF user hasn't used trial before
             if checkout_mode == "subscription":
-                checkout_params["subscription_data"] = {"trial_period_days": 7}
+                # Check if user has ever converted (used their trial)
+                conversion_exists = session.exec(
+                    select(UserProductHistory)
+                    .where(UserProductHistory.user_id == current_user.id)
+                    .where(UserProductHistory.change_type == SubscriptionChangeType.CONVERSION)
+                    .limit(1)
+                ).first()
+                if not conversion_exists:
+                    checkout_params["subscription_data"] = {"trial_period_days": 7}
             checkout_session = stripe.checkout.Session.create(**checkout_params)
             stripe_checkout_url = checkout_session.url
             message = f"Redirecting to checkout for {product.name}"
@@ -687,6 +704,14 @@ def upgrade_product(
     user_dict["is_survey_completed"] = current_user.survey is not None
     user_dict["interested_product_id"] = None  # Deprecated - no longer tracking
     user_dict["product_name"] = product.name if current_user.product_id == product.id else None
+    # Check if user has used trial (CONVERSION record exists)
+    conversion_check = session.exec(
+        select(UserProductHistory)
+        .where(UserProductHistory.user_id == current_user.id)
+        .where(UserProductHistory.change_type == SubscriptionChangeType.CONVERSION)
+        .limit(1)
+    ).first()
+    user_dict["has_used_trial"] = conversion_check is not None
 
     return UserProductUpgradeResponse(
         user=UserPublic(**user_dict),

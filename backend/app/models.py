@@ -211,8 +211,9 @@ class TeamPublic(TeamBase):
 class UserPublic(UserBase):
     id: int
     is_survey_completed: bool = False
-    interested_product_id: UUID | None = None  # Fake door interest
+    interested_product_id: UUID | None = None  # Fake door interest (deprecated)
     product_name: str | None = None  # Current subscription product name
+    has_used_trial: bool = False  # True if user has ever converted (used their free trial)
 
 class UserProductUpgrade(SQLModel):
     """Request model for upgrading user subscription"""
