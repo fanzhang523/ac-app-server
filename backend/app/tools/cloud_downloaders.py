@@ -129,6 +129,13 @@ class GoogleDriveDownloader:
     def __init__(self, max_size_bytes: int = None):
         self.max_size_bytes = max_size_bytes or (settings.CLOUD_DOWNLOAD_MAX_SIZE_MB * 1024 * 1024)
         self.chunk_size = 4 * 1024 * 1024  # 4MB chunks
+        self.content_type_map = {
+            'mp4': 'video/mp4',
+            'mov': 'video/quicktime',
+            'avi': 'video/x-msvideo',
+            'mkv': 'video/x-matroska',
+            'webm': 'video/webm',
+        }
     
     def _get_download_url(self, file_id: str) -> str:
         """Convert file ID to direct download URL."""
@@ -137,7 +144,7 @@ class GoogleDriveDownloader:
     def download_to_blob(
         self,
         file_id: str,
-        blob_path: str,
+        blob_path_prefix: str,
         container_name: str,
         progress_callback: Optional[Callable[[int, int, float], None]] = None
     ) -> DownloadResult:
@@ -146,7 +153,7 @@ class GoogleDriveDownloader:
         
         Args:
             file_id: Google Drive file ID
-            blob_path: Destination path in Azure Blob Storage
+            blob_path_prefix: Destination path prefix in Azure Blob Storage
             container_name: Azure container name
             progress_callback: Optional callback(bytes_downloaded, total_bytes, percentage)
             
@@ -194,6 +201,9 @@ class GoogleDriveDownloader:
                                 break
                     
                     logger.info(f"[Google Drive download started] - file_id: {file_id}, filename: {filename}")
+
+                    file_ext = filename.rsplit('.', 1)[-1].lower() if '.' in filename else 'mp4'
+                    blob_path = f"{blob_path_prefix}/{file_ext}"
                     
                     # Stream to Azure
                     blob_service_client = get_blob_service_client_account_key()
@@ -228,11 +238,13 @@ class GoogleDriveDownloader:
                                     except Exception as e:
                                         logger.warning(f"Progress callback error: {e}")
                     
+                                        # Determine content type based on extension
+                    content_type = self.content_type_map.get(file_ext, 'video/mp4')
                     # Upload combined data to Azure
                     blob_client.upload_blob(
                         b''.join(chunks),
                         overwrite=True,
-                        content_settings=ContentSettings(content_type="video/mp4"),
+                        content_settings=ContentSettings(content_type=content_type),
                         max_concurrency=4
                     )
                     
@@ -277,11 +289,18 @@ class DropboxDownloader:
     def __init__(self, max_size_bytes: int = None):
         self.max_size_bytes = max_size_bytes or (settings.CLOUD_DOWNLOAD_MAX_SIZE_MB * 1024 * 1024)
         self.chunk_size = 4 * 1024 * 1024  # 4MB chunks
+        self.content_type_map = {
+            'mp4': 'video/mp4',
+            'mov': 'video/quicktime',
+            'avi': 'video/x-msvideo',
+            'mkv': 'video/x-matroska',
+            'webm': 'video/webm',
+        }
     
     def download_to_blob(
         self,
         url: str,
-        blob_path: str,
+        blob_path_prefix: str,
         container_name: str,
         progress_callback: Optional[Callable[[int, int, float], None]] = None
     ) -> DownloadResult:
@@ -290,7 +309,7 @@ class DropboxDownloader:
         
         Args:
             url: Dropbox direct download URL (already converted with dl=1)
-            blob_path: Destination path in Azure Blob Storage
+            blob_path_prefix: Destination path prefix in Azure Blob Storage
             container_name: Azure container name
             progress_callback: Optional callback(bytes_downloaded, total_bytes, percentage)
             
@@ -336,7 +355,9 @@ class DropboxDownloader:
                                 break
                     
                     logger.info(f"[Dropbox download started] - filename: {filename}")
-                    
+
+                    file_ext = filename.rsplit('.', 1)[-1].lower() if '.' in filename else 'mp4'
+                    blob_path = f"{blob_path_prefix}/{file_ext}"
                     # Stream to Azure
                     blob_service_client = get_blob_service_client_account_key()
                     blob_client = blob_service_client.get_blob_client(
@@ -374,7 +395,7 @@ class DropboxDownloader:
                     blob_client.upload_blob(
                         b''.join(chunks),
                         overwrite=True,
-                        content_settings=ContentSettings(content_type="video/mp4"),
+                        content_settings=ContentSettings(content_type=content_type),
                         max_concurrency=4
                     )
                     

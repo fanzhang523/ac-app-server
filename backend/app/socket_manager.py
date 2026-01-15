@@ -13,8 +13,6 @@ cors_origins = []
 if settings.BACKEND_CORS_ORIGINS:
     cors_origins = [str(origin).strip("/") for origin in settings.BACKEND_CORS_ORIGINS]
 
-# Log CORS origins for debugging
-logger.info(f"Socket.IO CORS origins configured: {cors_origins}")
 
 # Use Redis manager to share rooms across instances/workers
 def _build_redis_url() -> str:
