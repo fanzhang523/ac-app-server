@@ -203,7 +203,7 @@ class GoogleDriveDownloader:
                     logger.info(f"[Google Drive download started] - file_id: {file_id}, filename: {filename}")
 
                     file_ext = filename.rsplit('.', 1)[-1].lower() if '.' in filename else 'mp4'
-                    blob_path = f"{blob_path_prefix}/{file_ext}"
+                    blob_path = f"{blob_path_prefix}.{file_ext}"
                     
                     # Stream to Azure
                     blob_service_client = get_blob_service_client_account_key()
@@ -357,7 +357,7 @@ class DropboxDownloader:
                     logger.info(f"[Dropbox download started] - filename: {filename}")
 
                     file_ext = filename.rsplit('.', 1)[-1].lower() if '.' in filename else 'mp4'
-                    blob_path = f"{blob_path_prefix}/{file_ext}"
+                    blob_path = f"{blob_path_prefix}.{file_ext}"
                     # Stream to Azure
                     blob_service_client = get_blob_service_client_account_key()
                     blob_client = blob_service_client.get_blob_client(

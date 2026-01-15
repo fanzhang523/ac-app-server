@@ -628,12 +628,13 @@ async def process_url_upload_with_progress(
             else:
                 upload_result = {'success': False, 'error': download_result.error}
         else:
-            # Direct URL - use existing smart_upload_from_url
+            # Direct URL - use existing smart_upload_from_url (uses mp4 extension)
+            blob_path = f"{blob_path_prefix}.{file_ext}" 
             upload_result = await loop.run_in_executor(
                 None,
                 lambda: smart_upload_from_url(
                     source_url=url,
-                    blob_path_prefix=blob_path_prefix,
+                    blob_path=blob_path,
                     container_name=BLOB_CONTAINER,
                     content_type="video/mp4",
                     chunk_size=4 * 1024 * 1024,
