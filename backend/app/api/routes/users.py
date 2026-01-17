@@ -219,42 +219,11 @@ def read_user_me(session: SessionDep, current_user: CurrentUser) -> Any:
                     metadata = sub.metadata or {}
                     action = SubscriptionChangeType.DOWNGRADE if metadata.get("cancelled_reason") == "downgrade_to_free" else SubscriptionChangeType.CANCELLATION
                     
-                    # Get the current product being cancelled from subscription
-                    current_product_info = None
-                    sub_items = sub.get("items", {}).get("data", [])
-                    if sub_items:
-                        price_id = sub_items[0].get("price", {}).get("id")
-                        if price_id:
-                            current_sub_product = session.exec(
-                                select(Product).where(Product.stripe_price_id == price_id)
-                            ).first()
-                            if current_sub_product:
-                                current_product_info = {
-                                    "id": str(current_sub_product.id),
-                                    "name": current_sub_product.name,
-                                }
-                    
-                    # Get the target product (for downgrade to free)
-                    target_product_info = None
-                    new_product_id = metadata.get("new_product_id")
-                    if new_product_id:
-                        try:
-                            target_product = session.get(Product, UUID(new_product_id))
-                            if target_product:
-                                target_product_info = {
-                                    "id": str(target_product.id),
-                                    "name": target_product.name,
-                                }
-                        except (ValueError, TypeError):
-                            pass
-                    
                     user_dict["subscription_status"] = {
                         "action": action,
                         "ends_at": ends_at,
-                        "current_product": current_product_info,
-                        "target_product": target_product_info,
                     }
-                    logging.info(f"Set subscription_status: action={action}, ends_at={ends_at}, current_product={current_product_info}, target_product={target_product_info}")
+                    logging.info(f"Set subscription_status: action={action}, ends_at={ends_at}")
         except Exception as e:
             import logging
             logging.error(f"Error checking subscription status: {e}")

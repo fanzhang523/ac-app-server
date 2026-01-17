@@ -72,16 +72,10 @@ class SubscriptionChangeType(str, Enum):
     CANCELLATION = "cancellation"  # Cancelled
     REACTIVATION = "reactivation"  # Reactivated
 
-class SubscriptionProductInfo(SQLModel):
-    id: str
-    name: str
-
 class SubscriptionStatus(SQLModel):
     """Subscription pending action status"""
     action: SubscriptionChangeType  # CANCELLATION (pure Stripe) or DOWNGRADE (user chose Free)
     ends_at: datetime  # When the subscription will end
-    current_product: SubscriptionProductInfo | None = None  # Product being cancelled
-    target_product: SubscriptionProductInfo | None = None  # Product switching to (for downgrades)
 
 
 # =============================================================================
