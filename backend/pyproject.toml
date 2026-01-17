@@ -33,6 +33,7 @@ redis = "^5.2.1"
 loguru = "^0.7.3"
 python-socketio = "^5.13.0"
 yt-dlp = "^2025.12.8"
+stripe = "^14.1.0"
 
 [tool.poetry.group.dev.dependencies]
 pytest = "^7.4.3"

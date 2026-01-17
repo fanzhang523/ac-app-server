@@ -1,0 +1,75 @@
+<!doctype html>
+<html>
+
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>Your Subscription Has Been Cancelled</title>
+</head>
+
+<body style="margin:0;padding:0;background:#f6f7f9;font-family:Nunito, Inter, ui-sans-serif, -apple-system;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f6f7f9;">
+    <tr>
+      <td align="center" style="padding:24px 12px;">
+        <table role="presentation" width="600" cellpadding="0" cellspacing="0"
+          style="width:600px;max-width:600px;background:#ffffff;border-radius:12px;overflow:hidden;">
+
+          <!-- Banner -->
+          <tr>
+            <td style="padding:0;">
+              <img src="{{ banner_image_url if banner_image_url else 'https://athleo.ai/assets/email/banner.png' }}"
+                width="600" alt="{{ project_name }}"
+                style="display:block;width:100%;max-width:600px;height:auto;border:0;" />
+            </td>
+          </tr>
+
+          <!-- Content -->
+          <tr>
+            <td style="padding:32px 24px;">
+              <h1
+                style="margin:0 0 16px 0;font-size:28px;line-height:1.2;color:#111827;font-weight:800;letter-spacing:-0.4px;">
+                Your Subscription Has Been Cancelled
+              </h1>
+
+              <p style="margin:0 0 20px 0;font-size:16px;line-height:1.6;color:#374151;">
+                Hi <strong style="color:#111827;">{{ username }}</strong>,
+              </p>
+
+              <p style="margin:0 0 24px 0;font-size:16px;line-height:1.6;color:#374151;">
+                We were unable to process your payment after multiple attempts. Your <strong style="color:#111827;">{{ product_name }}</strong> subscription has been cancelled, and your account has been downgraded to the Free plan.
+              </p>
+
+              <div
+                style="padding:16px;background:#f3f4f6;border-radius:8px;font-size:14px;color:#374151;margin:0 0 24px 0;">
+                <strong style="color:#111827;">What this means:</strong>
+                <ul style="margin:12px 0 0 0;padding-left:20px;">
+                  <li>Your Pro features are no longer available</li>
+                  <li>Your existing projects and videos are still accessible</li>
+                  <li>You can resubscribe anytime to restore full access</li>
+                </ul>
+              </div>
+
+              <p style="margin:0 0 24px 0;font-size:16px;line-height:1.6;color:#374151;">
+                We'd love to have you back! You can resubscribe anytime to continue creating amazing highlights.
+              </p>
+
+              <p style="margin:0;font-size:14px;line-height:1.6;color:#6b7280;">
+                If you have any questions or need assistance, please reply to this email or contact our support team.
+              </p>
+            </td>
+          </tr>
+
+          <!-- Footer -->
+          <tr>
+            <td style="padding:18px 24px;background:#fafafa;text-align:left;border-top:1px solid #eeeeee;">
+              <img src="{{ logo_image_url if logo_image_url else 'https://athleo.ai/assets/email/logo.png' }}"
+                width="100" alt="{{ project_name }}" style="display:block;height:auto;border:0;" />
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+
+</html>

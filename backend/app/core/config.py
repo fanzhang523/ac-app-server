@@ -156,6 +156,16 @@ class Settings(BaseSettings):
     # YouTube Data API key (for public video info)
     YOUTUBE_API_KEY: str | None = None
 
+    # Stripe settings
+    STRIPE_SECRET_KEY: str | None = None
+    STRIPE_PUBLISHABLE_KEY: str | None = None
+    STRIPE_WEBHOOK_SECRET: str | None = None
+
+    @computed_field  # type: ignore[misc]
+    @property
+    def stripe_enabled(self) -> bool:
+        return bool(self.STRIPE_SECRET_KEY)
+
     # Cloud Video Download Settings
     # URL patterns for platform detection (configurable via environment)
     YOUTUBE_URL_PATTERNS: str = r"(youtube\.com/watch|youtu\.be/|youtube\.com/shorts/|youtube\.com/embed/)"

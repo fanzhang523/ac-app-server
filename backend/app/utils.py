@@ -199,6 +199,54 @@ def generate_upload_complete_email(
     )
     return EmailData(html_content=html_content, subject=subject)
 
+def generate_payment_failed_warning_email(
+    email_to: str,
+    username: str,
+    product_name: str,
+    attempt_count: int,
+    error_message: str,
+) -> EmailData:
+    """Generate email for payment failure warning (attempts 1-2)."""
+    project_name = settings.PROJECT_NAME
+    subject = f"{project_name} - Payment Failed - Action Required"
+    assets_base_url = "https://athleo-storage-erg8e3gecfa0fpcf.z01.azurefd.net/share/EMAIL_ASSETS"
+    html_content = render_email_template(
+        template_name="payment_failed_warning.html",
+        context={
+            "project_name": settings.PROJECT_NAME,
+            "username": username,
+            "product_name": product_name,
+            "attempt_count": attempt_count,
+            "error_message": error_message,
+            "banner_image_url": f"{assets_base_url}/banner.png",
+            "logo_image_url": f"{assets_base_url}/logo.png",
+        },
+    )
+    return EmailData(html_content=html_content, subject=subject)
+
+
+def generate_payment_failed_downgrade_email(
+    email_to: str,
+    username: str,
+    product_name: str,
+) -> EmailData:
+    """Generate email for subscription cancellation after payment failures."""
+    project_name = settings.PROJECT_NAME
+    subject = f"{project_name} - Your Subscription Has Been Cancelled"
+    assets_base_url = "https://athleo-storage-erg8e3gecfa0fpcf.z01.azurefd.net/share/EMAIL_ASSETS"
+    html_content = render_email_template(
+        template_name="payment_failed_downgrade.html",
+        context={
+            "project_name": settings.PROJECT_NAME,
+            "username": username,
+            "product_name": product_name,
+            "banner_image_url": f"{assets_base_url}/banner.png",
+            "logo_image_url": f"{assets_base_url}/logo.png",
+        },
+    )
+    return EmailData(html_content=html_content, subject=subject)
+
+
 def generate_password_reset_token(email: str) -> str:
     delta = timedelta(hours=settings.EMAIL_RESET_TOKEN_EXPIRE_HOURS)
     now = datetime.now()

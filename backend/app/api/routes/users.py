@@ -1,5 +1,6 @@
 from datetime import timedelta
 from typing import Any, List
+from uuid import UUID
 
 from app.core import security
 from fastapi import APIRouter, Depends, HTTPException
@@ -32,7 +33,11 @@ from app.models import (
     TeamPublic,
     ProductInterestCreate,
     ProductInterest,
-    Product
+    Product,
+    UserProductUpgrade,
+    UserProductUpgradeResponse,
+    UserProductHistory,
+    SubscriptionChangeType,
 )
 from app.utils import generate_new_account_email, send_email
 
@@ -158,7 +163,7 @@ def read_user_me(session: SessionDep, current_user: CurrentUser) -> Any:
     # Check if user has filled in survey
     user_dict["is_survey_completed"] = current_user.survey is not None
 
-    # Get the most recent product interest for this user
+    # Get the most recent product interest for this user (fake door)
     product_interest_statement = (
         select(ProductInterest)
         .where(ProductInterest.user_id == current_user.id)
@@ -167,8 +172,94 @@ def read_user_me(session: SessionDep, current_user: CurrentUser) -> Any:
     )
     most_recent_interest = session.exec(product_interest_statement).first()
     user_dict["interested_product_id"] = most_recent_interest.product_id if most_recent_interest else None
-    
-    
+
+    # Get product name for actual subscription
+    if current_user.product_id:
+        product = session.get(Product, current_user.product_id)
+        user_dict["product_name"] = product.name if product else None
+    else:
+        user_dict["product_name"] = None
+
+    # Check if user has ever had a trial (any CONVERSION record means they used their trial)
+    conversion_record = session.exec(
+        select(UserProductHistory)
+        .where(UserProductHistory.user_id == current_user.id)
+        .where(UserProductHistory.change_type == SubscriptionChangeType.CONVERSION)
+        .limit(1)
+    ).first()
+    user_dict["has_used_trial"] = conversion_record is not None
+
+    # Check if subscription is pending cancellation (cancel_at_period_end)
+    user_dict["subscription_status"] = None
+    if current_user.stripe_customer_id and settings.stripe_enabled:
+        try:
+            import stripe
+            import logging
+            from datetime import datetime
+            stripe.api_key = settings.STRIPE_SECRET_KEY
+            subscriptions = stripe.Subscription.list(
+                customer=current_user.stripe_customer_id,
+                status="active",
+                limit=1,
+            )
+            if subscriptions.data:
+                sub = subscriptions.data[0]
+                logging.info(f"Subscription {sub.id}: cancel_at_period_end={sub.cancel_at_period_end}, cancel_at={sub.cancel_at}")
+                # Check for scheduled cancellation - either via cancel_at_period_end OR direct cancel_at
+                # Stripe Portal sets cancel_at directly without cancel_at_period_end
+                if sub.cancel_at or sub.cancel_at_period_end:
+                    # Use cancel_at if available, otherwise use current_period_end from subscription
+                    if sub.cancel_at:
+                        ends_at = datetime.fromtimestamp(sub.cancel_at)
+                    else:
+                        # Fallback: use current_period_end from subscription
+                        ends_at = datetime.fromtimestamp(sub.current_period_end)
+                    
+                    # Check if this is an explicit downgrade to free (from our UI) vs pure cancellation (from Stripe portal)
+                    metadata = sub.metadata or {}
+                    action = SubscriptionChangeType.DOWNGRADE if metadata.get("cancelled_reason") == "downgrade_to_free" else SubscriptionChangeType.CANCELLATION
+                    
+                    # Get the current product being cancelled from subscription
+                    current_product_info = None
+                    sub_items = sub.get("items", {}).get("data", [])
+                    if sub_items:
+                        price_id = sub_items[0].get("price", {}).get("id")
+                        if price_id:
+                            current_sub_product = session.exec(
+                                select(Product).where(Product.stripe_price_id == price_id)
+                            ).first()
+                            if current_sub_product:
+                                current_product_info = {
+                                    "id": str(current_sub_product.id),
+                                    "name": current_sub_product.name,
+                                }
+                    
+                    # Get the target product (for downgrade to free)
+                    target_product_info = None
+                    new_product_id = metadata.get("new_product_id")
+                    if new_product_id:
+                        try:
+                            target_product = session.get(Product, UUID(new_product_id))
+                            if target_product:
+                                target_product_info = {
+                                    "id": str(target_product.id),
+                                    "name": target_product.name,
+                                }
+                        except (ValueError, TypeError):
+                            pass
+                    
+                    user_dict["subscription_status"] = {
+                        "action": action,
+                        "ends_at": ends_at,
+                        "current_product": current_product_info,
+                        "target_product": target_product_info,
+                    }
+                    logging.info(f"Set subscription_status: action={action}, ends_at={ends_at}, current_product={current_product_info}, target_product={target_product_info}")
+        except Exception as e:
+            import logging
+            logging.error(f"Error checking subscription status: {e}")
+            pass  # Silently fail - don't break /me endpoint for Stripe issues
+
     # Convert teams to TeamPublic format and add to user dict
     teams = []
     for team, membership in results:
@@ -469,3 +560,263 @@ def express_product_interest(
     session.refresh(product_interest)
     
     return Message(message=f"Interest in {product.name} recorded successfully. We'll be in touch soon!")
+
+
+@router.patch("/me/upgrade", response_model=UserProductUpgradeResponse)
+def upgrade_product(
+    session: SessionDep,
+    current_user: CurrentUser,
+    upgrade_request: UserProductUpgrade,
+) -> Any:
+    """
+    Upgrade/downgrade user's subscription to a new product.
+
+    After successful payment, the Stripe webhook handler updates user.product_id
+    """
+    import stripe
+    import logging
+
+    # Verify product exists
+    product = session.get(Product, upgrade_request.product_id)
+    if not product:
+        raise HTTPException(status_code=404, detail="Product not found")
+
+    # Check if Stripe is configured
+    if not settings.stripe_enabled:
+        raise HTTPException(status_code=503, detail="Stripe is not configured")
+
+    stripe.api_key = settings.STRIPE_SECRET_KEY
+
+    # Check if product has limited spots (e.g., Early Bird Lifetime)
+    if product.features and product.features.get("max_spots"):
+        max_spots = product.features["max_spots"]
+        current_count = session.exec(
+            select(func.count()).select_from(User).where(User.product_id == product.id)
+        ).one()
+        if current_count >= max_spots:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Sorry, this offer is sold out. All {max_spots} spots have been claimed."
+            )
+
+    # Create or retrieve Stripe customer
+    if not current_user.stripe_customer_id:
+        customer = stripe.Customer.create(
+            email=current_user.email,
+            name=current_user.full_name or current_user.email,
+            metadata={"user_id": str(current_user.id)},
+        )
+        current_user.stripe_customer_id = customer.id
+        session.add(current_user)
+        session.commit()
+        session.refresh(current_user)
+
+    # Determine if target is free plan (no price or price <= 0)
+    is_free_plan = not product.stripe_price_id or not product.price_per_billing or product.price_per_billing <= 0
+    is_one_time = product.billing_frequency in ("lifetime", "one_time")
+
+    stripe_checkout_url = None
+    message = ""
+
+    # Check for existing active subscriptions
+    existing_subscriptions = stripe.Subscription.list(
+        customer=current_user.stripe_customer_id,
+        status="active",
+        limit=10,
+    )
+
+    if existing_subscriptions.data:
+        existing_subscription = existing_subscriptions.data[0]
+        logging.info(f"Found existing subscription {existing_subscription.id} for user {current_user.id}")
+
+        if is_free_plan:
+            # PAID -> FREE: Cancel subscription at end of billing period
+            stripe.Subscription.modify(
+                existing_subscription.id,
+                cancel_at_period_end=True,
+                metadata={
+                    "cancelled_reason": "downgrade_to_free",
+                    "cancelled_by_user": str(current_user.id),
+                    "new_product_id": str(product.id),
+                },
+            )
+            logging.info(f"Scheduled subscription {existing_subscription.id} for cancellation at period end")
+
+            # Record the change
+            history = UserProductHistory(
+                user_id=current_user.id,
+                from_product_id=current_user.product_id,
+                to_product_id=product.id,
+                change_type=SubscriptionChangeType.DOWNGRADE,
+                stripe_subscription_id=existing_subscription.id,
+                notes="Downgrade to free plan - cancels at end of billing period",
+            )
+            session.add(history)
+
+            message = f"Your subscription will be cancelled at the end of your billing period. You'll be switched to {product.name} then."
+
+        elif is_one_time:
+            # PAID SUBSCRIPTION -> LIFETIME: Need checkout for one-time payment
+            # Don't cancel subscription here - wait until payment succeeds in webhook
+            # This prevents leaving users in a bad state if they abandon checkout
+
+            # Create checkout for lifetime
+            checkout_session = stripe.checkout.Session.create(
+                customer=current_user.stripe_customer_id,
+                line_items=[{"price": product.stripe_price_id, "quantity": 1}],
+                mode="payment",
+                success_url=upgrade_request.success_url,
+                cancel_url=upgrade_request.cancel_url,
+                metadata={
+                    "user_id": str(current_user.id),
+                    "product_id": str(upgrade_request.product_id),
+                    "is_lifetime_upgrade": "true",
+                },
+            )
+            stripe_checkout_url = checkout_session.url
+            message = f"Redirecting to checkout for {product.name}."
+
+        else:
+            # PAID -> PAID: Update subscription with proration
+            updated_subscription = stripe.Subscription.modify(
+                existing_subscription.id,
+                items=[{
+                    "id": existing_subscription["items"]["data"][0].id,
+                    "price": product.stripe_price_id,
+                }],
+                cancel_at_period_end=False,  # Clear any pending cancellation
+                proration_behavior="create_prorations",
+                metadata={
+                    "user_id": str(current_user.id),
+                    "product_id": str(product.id),
+                    "billing_frequency": product.billing_frequency,
+                },
+            )
+            logging.info(f"Updated subscription {updated_subscription.id} to {product.name}")
+
+            # Update user's product immediately
+            old_product_id = current_user.product_id
+            current_user.product_id = product.id
+            session.add(current_user)
+
+            # Record the change
+            change_type = SubscriptionChangeType.UPGRADE  # Could detect downgrade by comparing prices
+            history = UserProductHistory(
+                user_id=current_user.id,
+                from_product_id=old_product_id,
+                to_product_id=product.id,
+                change_type=change_type,
+                stripe_subscription_id=updated_subscription.id,
+                notes=f"Subscription updated to {product.name} with proration",
+            )
+            session.add(history)
+
+            message = f"Your subscription has been updated to {product.name}. Proration will be applied to your next invoice."
+
+    else:
+        # No existing subscription
+        if is_free_plan:
+            # NO SUB -> FREE: Just update user to free plan
+            old_product_id = current_user.product_id
+            current_user.product_id = product.id
+            session.add(current_user)
+
+            if old_product_id:
+                history = UserProductHistory(
+                    user_id=current_user.id,
+                    from_product_id=old_product_id,
+                    to_product_id=product.id,
+                    change_type=SubscriptionChangeType.DOWNGRADE,
+                    notes="Switched to free plan",
+                )
+                session.add(history)
+
+            message = f"You are now on {product.name}."
+
+        else:
+            # NO SUB -> PAID: Create checkout session
+            checkout_mode = "payment" if is_one_time else "subscription"
+            checkout_params = {
+                "customer": current_user.stripe_customer_id,
+                "line_items": [{"price": product.stripe_price_id, "quantity": 1}],
+                "mode": checkout_mode,
+                "success_url": upgrade_request.success_url,
+                "cancel_url": upgrade_request.cancel_url,
+                "allow_promotion_codes": True,
+                "metadata": {
+                    "user_id": str(current_user.id),
+                    "product_id": str(upgrade_request.product_id),
+                },
+            }
+            # Add 7-day free trial for subscriptions only IF user hasn't used trial before
+            if checkout_mode == "subscription":
+                # Check if user has ever converted (used their trial)
+                conversion_exists = session.exec(
+                    select(UserProductHistory)
+                    .where(UserProductHistory.user_id == current_user.id)
+                    .where(UserProductHistory.change_type == SubscriptionChangeType.CONVERSION)
+                    .limit(1)
+                ).first()
+                if not conversion_exists:
+                    checkout_params["subscription_data"] = {"trial_period_days": 7}
+            checkout_session = stripe.checkout.Session.create(**checkout_params)
+            stripe_checkout_url = checkout_session.url
+            message = f"Redirecting to checkout for {product.name}"
+
+    session.commit()
+    session.refresh(current_user)
+
+    # Build user public response
+    user_dict = current_user.model_dump()
+    user_dict["is_survey_completed"] = current_user.survey is not None
+    user_dict["interested_product_id"] = None  # Deprecated - no longer tracking
+    user_dict["product_name"] = product.name if current_user.product_id == product.id else None
+    # Check if user has used trial (CONVERSION record exists)
+    conversion_check = session.exec(
+        select(UserProductHistory)
+        .where(UserProductHistory.user_id == current_user.id)
+        .where(UserProductHistory.change_type == SubscriptionChangeType.CONVERSION)
+        .limit(1)
+    ).first()
+    user_dict["has_used_trial"] = conversion_check is not None
+
+    return UserProductUpgradeResponse(
+        user=UserPublic(**user_dict),
+        stripe_checkout_url=stripe_checkout_url,
+        is_subscription_update=current_user.product_id is not None,
+        message=message,
+    )
+
+
+@router.get("/me/billing-portal")
+def get_billing_portal(
+    current_user: CurrentUser,
+    return_url: str = "https://creator.athleo.ai/settings",
+) -> dict:
+    """
+    Generate a Stripe Customer Portal session URL.
+
+    Allows customers to:
+    - View invoice history
+    - Update payment methods
+    - Cancel subscriptions (configured in Stripe Dashboard)
+    """
+    import stripe
+
+    if not settings.stripe_enabled:
+        raise HTTPException(status_code=503, detail="Stripe is not configured")
+
+    if not current_user.stripe_customer_id:
+        raise HTTPException(
+            status_code=400,
+            detail="No billing account found. Please subscribe to a plan first."
+        )
+
+    stripe.api_key = settings.STRIPE_SECRET_KEY
+
+    session = stripe.billing_portal.Session.create(
+        customer=current_user.stripe_customer_id,
+        return_url=return_url,
+    )
+
+    return {"url": session.url}

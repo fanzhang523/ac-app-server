@@ -139,6 +139,62 @@ You can (and should) pass these as environment variables from secrets.
 
 Read the [deployment.md](./deployment.md) docs for more details.
 
+### Stripe Configuration (Payments)
+
+To enable Stripe payments in staging/production, you need to set the following environment variables:
+
+```bash
+# Stripe API Keys
+STRIPE_SECRET_KEY=sk_live_xxx          # or sk_test_xxx for testing
+STRIPE_PUBLISHABLE_KEY=pk_live_xxx     # or pk_test_xxx for testing
+STRIPE_WEBHOOK_SECRET=whsec_xxx        # Required for production security
+```
+
+#### Getting Stripe Keys
+
+1. **API Keys** (Secret & Publishable):
+   - Go to [Stripe Dashboard](https://dashboard.stripe.com/apikeys)
+   - For staging: Use "Test mode" keys (toggle at top of dashboard)
+   - For production: Use "Live mode" keys
+   - Copy `Secret key` into `STRIPE_SECRET_KEY`
+   - Copy `Publishable key` into `STRIPE_PUBLISHABLE_KEY`
+
+2. **Webhook Secret**:
+   - Go to [Stripe Webhooks](https://dashboard.stripe.com/webhooks)
+   - Click "Add endpoint"
+   - Set endpoint URL: `https://api.athleo.ai/api/v1/stripe/webhook`
+   - Select events to listen:
+     - `checkout.session.completed`
+     - `invoice.payment_succeeded`
+     - `invoice.payment_failed`
+     - `customer.subscription.updated`
+     - `customer.subscription.deleted`
+   - After creating, click "Reveal" under Signing secret
+   - Copy the `whsec_xxx` value → `STRIPE_WEBHOOK_SECRET`
+
+#### Testing Locally with Stripe CLI
+
+```bash
+# Install Stripe CLI
+brew install stripe/stripe-cli/stripe
+
+# Login to Stripe
+stripe login
+
+# Forward webhooks to local server
+stripe listen --forward-to localhost:8000/api/v1/stripe/webhook
+
+# The CLI will show a webhook signing secret (whsec_xxx) - use this for local testing
+```
+
+#### Test Card Numbers
+
+| Card Number | Description |
+|-------------|-------------|
+| `4242424242424242` | Successful payment |
+| `4000000000000341` | Payment fails (attach succeeds) |
+| `4000000000009995` | Insufficient funds |
+
 ### Generate Secret Keys
 
 Some environment variables in the `.env` file have a default value of `changethis`.

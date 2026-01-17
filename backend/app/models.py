@@ -59,6 +59,31 @@ class FolderCategory(str, Enum):
     SOURCE = "source"
     CLIP = "clip"
 
+class InvoiceStatus(str, Enum):
+    UNPAID = "unpaid"
+    PAID = "paid"
+    CANCELLED = "cancelled"
+    REFUNDED = "refunded"
+
+class SubscriptionChangeType(str, Enum):
+    CONVERSION = "conversion"      # Free to paid
+    UPGRADE = "upgrade"            # Lower tier to higher tier
+    DOWNGRADE = "downgrade"        # Higher tier to lower tier
+    CANCELLATION = "cancellation"  # Cancelled
+    REACTIVATION = "reactivation"  # Reactivated
+
+class SubscriptionProductInfo(SQLModel):
+    id: str
+    name: str
+
+class SubscriptionStatus(SQLModel):
+    """Subscription pending action status"""
+    action: SubscriptionChangeType  # CANCELLATION (pure Stripe) or DOWNGRADE (user chose Free)
+    ends_at: datetime  # When the subscription will end
+    current_product: SubscriptionProductInfo | None = None  # Product being cancelled
+    target_product: SubscriptionProductInfo | None = None  # Product switching to (for downgrades)
+
+
 # =============================================================================
 # Authentication Models
 # =============================================================================
@@ -109,6 +134,8 @@ class UserBase(SQLModel):
     oauth_provider: str | None = Field(default=None, max_length=50)
     oauth_provider_id: str | None = Field(default=None, max_length=255, index=True)
     avatar_url: str | None = Field(default=None)
+    product_id: UUID | None = Field(default=None, foreign_key="product.id", description="Current active subscription product")
+    stripe_customer_id: str | None = Field(default=None, unique=True, index=True, max_length=255, description="Stripe customer ID")
 
 class UserCreate(UserBase):
     password: str = password_field
@@ -219,6 +246,9 @@ class User(UserBase, table=True):
         back_populates="user",
         sa_relationship_kwargs={"uselist": False}
     )
+    # Stripe/subscription relationships
+    product: Optional["Product"] = Relationship()
+    invoices: List["Invoice"] = Relationship(back_populates="user")
 
 
 class TeamBase(SQLModel):
@@ -235,7 +265,23 @@ class TeamPublic(TeamBase):
 class UserPublic(UserBase):
     id: int
     is_survey_completed: bool = False
-    interested_product_id: UUID | None = None
+    interested_product_id: UUID | None = None  # Fake door interest (deprecated)
+    product_name: str | None = None  # Current subscription product name
+    has_used_trial: bool = False  # True if user has ever converted (used their free trial)
+    subscription_status: SubscriptionStatus | None = None  # Pending subscription action, null if active/normal
+
+class UserProductUpgrade(SQLModel):
+    """Request model for upgrading user subscription"""
+    product_id: UUID = Field(description="ID of the product to upgrade to")
+    success_url: str = Field(max_length=500, description="URL to redirect on successful payment")
+    cancel_url: str = Field(max_length=500, description="URL to redirect on cancelled payment")
+
+class UserProductUpgradeResponse(SQLModel):
+    """Response model for product upgrade request"""
+    user: "UserPublic"
+    stripe_checkout_url: str | None = Field(default=None, description="Stripe checkout session URL")
+    is_subscription_update: bool = Field(default=False, description="True if updating existing subscription")
+    message: str = Field(description="Description of what happened")
     has_password: bool = True
 
 class UsersPublic(SQLModel):
@@ -791,6 +837,7 @@ class ProductBase(SQLModel):
     price_per_billing: float | None = Field(default=None, description="Price per billing cycle")
     billing_frequency: str | None = Field(default=None, max_length=50, description="Billing frequency (monthly, yearly, etc.)")
     features: Dict[str, Any] | None = Field(default=None, sa_column=Column(JSON), description="Product features and limits")
+    date_deleted: datetime | None = Field(default=None, description="Soft delete timestamp")
 
 class ProductCreate(ProductBase):
     pass
@@ -832,3 +879,104 @@ class ProductInterest(ProductInterestBase, table=True):
 
 class ProductInterestPublic(ProductInterestBase):
     id: UUID
+
+# =============================================================================
+# Invoice Models
+# =============================================================================
+class InvoiceBase(SQLModel):
+    stripe_invoice_id: str | None = Field(default=None, unique=True, index=True, max_length=255)
+    stripe_payment_intent_id: str | None = Field(default=None, unique=True, index=True, max_length=255)
+    status: InvoiceStatus = Field(default=InvoiceStatus.UNPAID)
+    subtotal: float = Field(description="Subtotal amount before taxes")
+    tax_amount: float = Field(default=0.0, description="Tax amount")
+    total_amount: float = Field(description="Total amount including tax")
+    currency: str = Field(default="usd", max_length=3)
+    created_at: datetime = Field(default_factory=datetime.now)
+    paid_at: datetime | None = Field(default=None)
+    due_date: datetime | None = Field(default=None)
+    notes: str | None = Field(default=None, max_length=1000)
+
+class InvoiceItemCreate(SQLModel):
+    product_id: UUID | None = Field(default=None)
+    description: str = Field(max_length=255, description="Description of the item")
+    quantity: int = Field(default=1, description="Quantity of the item")
+    unit_price: float = Field(description="Price per unit")
+
+class InvoiceCreate(SQLModel):
+    tax_amount: float = Field(default=0.0)
+    currency: str = Field(default="usd", max_length=3)
+    due_date: datetime | None = Field(default=None)
+    notes: str | None = Field(default=None, max_length=1000)
+    invoice_items: List[InvoiceItemCreate] = Field(description="Items included in this invoice")
+
+class InvoiceUpdate(SQLModel):
+    status: InvoiceStatus | None = Field(default=None)
+    stripe_invoice_id: str | None = Field(default=None)
+    stripe_payment_intent_id: str | None = Field(default=None)
+    paid_at: datetime | None = Field(default=None)
+    notes: str | None = Field(default=None, max_length=1000)
+
+class Invoice(InvoiceBase, table=True):
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    user_id: int = Field(foreign_key="user.id", nullable=False)
+
+    # Relationships
+    user: "User" = Relationship(back_populates="invoices")
+    invoice_items: List["InvoiceItem"] = Relationship(
+        back_populates="invoice",
+        sa_relationship_kwargs={"cascade": "all, delete-orphan"}
+    )
+
+class InvoiceItemBase(SQLModel):
+    product_id: UUID | None = Field(default=None, foreign_key="product.id")
+    description: str = Field(max_length=255, description="Description of the item")
+    quantity: int = Field(default=1, description="Quantity of the item")
+    unit_price: float = Field(description="Price per unit")
+    total_price: float = Field(description="Total price for this line item")
+
+class InvoiceItem(InvoiceItemBase, table=True):
+    __tablename__ = "invoice_item"
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+    invoice_id: UUID = Field(foreign_key="invoice.id", nullable=False)
+
+    # Relationships
+    invoice: Invoice = Relationship(back_populates="invoice_items")
+    product: Optional["Product"] = Relationship()
+
+class InvoiceItemPublic(InvoiceItemBase):
+    id: UUID
+    invoice_id: UUID
+    product_name: str | None = None
+
+class InvoicePublic(InvoiceBase):
+    id: UUID
+    user_id: int
+    invoice_items: List[InvoiceItemPublic] = []
+
+class InvoicesPublic(SQLModel):
+    data: List[InvoicePublic]
+    count: int
+
+# =============================================================================
+# User Product History Models (Subscription Change Tracking)
+# =============================================================================
+class UserProductHistoryBase(SQLModel):
+    user_id: int = Field(foreign_key="user.id", description="User who changed subscription")
+    from_product_id: UUID | None = Field(default=None, foreign_key="product.id", description="Previous product (null for new subscriptions)")
+    to_product_id: UUID | None = Field(default=None, foreign_key="product.id", description="New product (null for cancellations)")
+    change_type: SubscriptionChangeType = Field(description="Type of subscription change")
+    changed_at: datetime = Field(default_factory=datetime.now, description="When the change occurred")
+    stripe_subscription_id: str | None = Field(default=None, max_length=255, description="Stripe subscription ID")
+    invoice_id: UUID | None = Field(default=None, foreign_key="invoice.id", description="Associated invoice if any")
+    notes: str | None = Field(default=None, max_length=500, description="Additional notes about the change")
+
+class UserProductHistory(UserProductHistoryBase, table=True):
+    __tablename__ = "user_product_history"
+    id: UUID = Field(default_factory=uuid4, primary_key=True)
+
+class UserProductHistoryPublic(UserProductHistoryBase):
+    id: UUID
+
+class UserProductHistoriesPublic(SQLModel):
+    data: List[UserProductHistoryPublic]
+    count: int
