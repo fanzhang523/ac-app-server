@@ -263,6 +263,7 @@ class UserPublic(UserBase):
     product_name: str | None = None  # Current subscription product name
     has_used_trial: bool = False  # True if user has ever converted (used their free trial)
     subscription_status: SubscriptionStatus | None = None  # Pending subscription action, null if active/normal
+    has_password: bool = True  # False for OAuth-only users who haven't set a password
 
 class UserProductUpgrade(SQLModel):
     """Request model for upgrading user subscription"""
