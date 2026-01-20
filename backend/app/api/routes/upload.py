@@ -384,6 +384,11 @@ async def complete_video_upload(
         }
         video_infos.append(video_info)
     
+    # Collect all created video database IDs for cleanup on error
+    created_video_db_ids = [info["id"] for info in video_infos]
+    if source_video_db_id:
+        created_video_db_ids.append(source_video_db_id)
+    
     # Submit encode task to orchestrator
     # For trimming: submit ONE task with source blob + all clip info
     # For single video: submit task with just the video_id
@@ -419,6 +424,16 @@ async def complete_video_upload(
         pre_check_response = requests.get(pre_check_url, params=params)
         if pre_check_response.status_code != 200:
             logger.error(f"[Error submitting encode task] - {pre_check_response.text}")
+            # Cleanup: delete created video records on orchestrator error
+            for video_db_id in created_video_db_ids:
+                try:
+                    video_to_delete = session.get(Video, video_db_id)
+                    if video_to_delete:
+                        session.delete(video_to_delete)
+                        logger.info(f"[Cleanup] Deleted video record id={video_db_id} after orchestrator error")
+                except Exception as cleanup_error:
+                    logger.error(f"[Cleanup error] Failed to delete video id={video_db_id}: {cleanup_error}")
+            session.commit()
             raise HTTPException(
                 status_code=pre_check_response.status_code,
                 detail={
@@ -434,6 +449,16 @@ async def complete_video_upload(
         
     except requests.exceptions.RequestException as e:
         logger.error(f"[Error connecting to orchestrator] - {str(e)}")
+        # Cleanup: delete created video records on connection error
+        for video_db_id in created_video_db_ids:
+            try:
+                video_to_delete = session.get(Video, video_db_id)
+                if video_to_delete:
+                    session.delete(video_to_delete)
+                    logger.info(f"[Cleanup] Deleted video record id={video_db_id} after connection error")
+            except Exception as cleanup_error:
+                logger.error(f"[Cleanup error] Failed to delete video id={video_db_id}: {cleanup_error}")
+        session.commit()
         raise HTTPException(
             status_code=500,
             detail={
@@ -711,8 +736,26 @@ async def process_url_upload_with_progress(
                 logger.info(f"[Submitted encode task] - upload_id: {upload_id}, video_id: {video_id}")
             else:
                 logger.error(f"[Error submitting encode task] - upload_id: {upload_id}, response: {response.text}")
+                # Cleanup: delete video record on orchestrator error
+                with Session(engine) as cleanup_db:
+                    video_to_delete = cleanup_db.get(Video, video_db_id)
+                    if video_to_delete:
+                        cleanup_db.delete(video_to_delete)
+                        cleanup_db.commit()
+                        logger.info(f"[Cleanup] Deleted video record id={video_db_id} after orchestrator error")
+                await upload_progress_manager.emit_upload_error(upload_id, "Failed to start video encoding")
+                return
         except requests.exceptions.RequestException as e:
             logger.error(f"[Error connecting to orchestrator] - upload_id: {upload_id}, error: {str(e)}")
+            # Cleanup: delete video record on connection error
+            with Session(engine) as cleanup_db:
+                video_to_delete = cleanup_db.get(Video, video_db_id)
+                if video_to_delete:
+                    cleanup_db.delete(video_to_delete)
+                    cleanup_db.commit()
+                    logger.info(f"[Cleanup] Deleted video record id={video_db_id} after connection error")
+            await upload_progress_manager.emit_upload_error(upload_id, "Failed to connect to processing server")
+            return
         
         # Emit completion
         video_info = {
