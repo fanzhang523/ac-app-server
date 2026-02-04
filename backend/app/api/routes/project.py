@@ -3,7 +3,7 @@ from datetime import datetime
 
 from fastapi import APIRouter, HTTPException, Body
 from sqlmodel import Session, select
-from sqlalchemy import delete
+from sqlalchemy import delete, desc, nullslast
 from app.api.deps import CurrentUser, SessionDep
 from app.models import Project, ProjectCreate, ProjectPublic, ProjectUpdate, Message, Video, ProjectVideoAssociation, ProjectMode
 from app.api.routes.videos import user_has_video_access
@@ -17,6 +17,7 @@ def read_projects(session: SessionDep, current_user: CurrentUser, skip: int = 0,
     statment = (
         select(Project)
         .where(Project.user_id == current_user.id)
+        .order_by(nullslast(desc(Project.last_opened)))
         .offset(skip)
         .limit(limit)
     )
