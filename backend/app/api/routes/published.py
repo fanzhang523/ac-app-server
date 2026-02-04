@@ -1,8 +1,8 @@
 import uuid
 from datetime import datetime
 from typing import Any
-
 from fastapi import APIRouter, HTTPException, UploadFile, Body, Form
+from fastapi.responses import RedirectResponse
 from sqlmodel import func, select, or_
 from sqlalchemy import desc, nullslast
 
@@ -16,7 +16,7 @@ from app.models import (
     Project,
     Message
 )
-from app.tools.azure import upload_file_to_blob_storage
+from app.tools.azure import upload_file_to_blob_storage, generate_blob_sas_url
 
 
 router = APIRouter()
@@ -72,6 +72,49 @@ def generate_link(
         
         return PublishedExportPublic(**published_export.model_dump())
         
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.api_route("/{published_export_id}/fetch", methods=["GET", "HEAD"])
+def fetch_published_file(
+    session: SessionDep,
+    current_user: CurrentUser,
+    published_export_id: str,
+    type: str
+):
+    """
+    Generate a time-limited SAS URL for a published export asset in the share container.
+    """
+    published_export = session.get(PublishedExport, published_export_id)
+    if not published_export:
+        raise HTTPException(status_code=404, detail="Published export not found")
+
+    video_filename = published_export.video_filename or ""
+    video_stem = video_filename.split(".")[0] if video_filename else published_export_id
+
+    file_paths = {
+        "video": f"{published_export_id}/{video_stem}.mp4",
+        "thumbnail": f"{published_export_id}/thumbnail.jpg",
+        "html": f"{published_export_id}/index.html",
+    }
+
+    if type not in file_paths:
+        error_message = { "status": "error", "data": {"message": "Invalid file type requested"}}
+        raise HTTPException(status_code=400, detail=error_message)
+
+    try:
+        sas_url = generate_blob_sas_url(
+            file_paths[type],
+            container_name="share",
+            expiry_minutes=15,
+            as_attachment=False,
+        )
+        response = RedirectResponse(url=sas_url, status_code=302)
+        response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+        response.headers["Pragma"] = "no-cache"
+        response.headers["Expires"] = "0"
+        return response
     except Exception as e:
         raise HTTPException(status_code=500, detail=str(e))
 
