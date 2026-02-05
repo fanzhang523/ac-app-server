@@ -410,7 +410,7 @@ class ProjectBase(SQLModel):
     edits: Dict[str, Any] | None = Field(default=None, description="Project edit data stored as JSON", sa_column=Column(JSON))
 
 class ProjectCreate(ProjectBase):
-    pass
+    video_ids: List[int] | None = Field(default=None, description="Optional list of video IDs to add to project")
 
 class ProjectUpdate(SQLModel):
     name: str | None = Field(default=None, max_length=255)
