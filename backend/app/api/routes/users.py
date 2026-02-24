@@ -1,4 +1,4 @@
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any, List
 from uuid import UUID
 
@@ -189,13 +189,23 @@ def read_user_me(session: SessionDep, current_user: CurrentUser) -> Any:
     ).first()
     user_dict["has_used_trial"] = conversion_record is not None
 
+    # Compute trial status (trial = signup_dt + 7 days, only if no active subscription)
+    trial_end = current_user.signup_dt + timedelta(days=7) if current_user.signup_dt else None
+    is_on_trial = (
+        trial_end is not None
+        and trial_end > datetime.now()
+        and current_user.product_id is None
+        and current_user.tier == 2
+    )
+    user_dict["is_on_trial"] = is_on_trial
+    user_dict["trial_ends_at"] = trial_end if is_on_trial else None
+
     # Check if subscription is pending cancellation (cancel_at_period_end)
     user_dict["subscription_status"] = None
     if current_user.stripe_customer_id and settings.stripe_enabled:
         try:
             import stripe
             import logging
-            from datetime import datetime
             stripe.api_key = settings.STRIPE_SECRET_KEY
             subscriptions = stripe.Subscription.list(
                 customer=current_user.stripe_customer_id,
@@ -688,6 +698,8 @@ def upgrade_product(
             # NO SUB -> FREE: Just update user to free plan
             old_product_id = current_user.product_id
             current_user.product_id = product.id
+            if (current_user.tier or 1) < 3:
+                current_user.tier = 1
             session.add(current_user)
 
             if old_product_id:
@@ -717,17 +729,6 @@ def upgrade_product(
                     "product_id": str(upgrade_request.product_id),
                 },
             }
-            # Add 7-day free trial for subscriptions only IF user hasn't used trial before
-            if checkout_mode == "subscription":
-                # Check if user has ever converted (used their trial)
-                conversion_exists = session.exec(
-                    select(UserProductHistory)
-                    .where(UserProductHistory.user_id == current_user.id)
-                    .where(UserProductHistory.change_type == SubscriptionChangeType.CONVERSION)
-                    .limit(1)
-                ).first()
-                if not conversion_exists:
-                    checkout_params["subscription_data"] = {"trial_period_days": 7}
             checkout_session = stripe.checkout.Session.create(**checkout_params)
             stripe_checkout_url = checkout_session.url
             message = f"Redirecting to checkout for {product.name}"

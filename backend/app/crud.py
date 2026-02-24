@@ -10,7 +10,8 @@ from app.models import Item, ItemCreate, User, UserCreate, UserUpdate, Video, Vi
 def create_user(*, session: Session, user_create: UserCreate) -> User:
     db_obj = User.model_validate(
         user_create, update={"hashed_password": get_password_hash(user_create.password),
-                             "signup_dt": datetime.now()}
+                             "signup_dt": datetime.now(),
+                             "tier": 2}
     )
     session.add(db_obj)
     session.commit()
@@ -92,8 +93,9 @@ def create_user_oauth(*, session: Session, user_create: UserCreateOAuth) -> User
         update={
             "hashed_password": get_password_hash(random_password),
             "signup_dt": datetime.now(),
-            "is_verified": True,  # OAuth users are pre-verified
-            "has_password": False  # OAuth users don't have a real password
+            "is_verified": True,
+            "has_password": False,
+            "tier": 2,
         }
     )
     session.add(db_obj)

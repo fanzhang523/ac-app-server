@@ -34,6 +34,40 @@ async def run_periodic_session_cleanup(interval_minutes: int = 45):
             logger.error(f"Error in periodic session cleanup: {e}")
             await asyncio.sleep(60)
 
+
+async def run_periodic_trial_downgrade(interval_minutes: int = 60):
+    """Downgrade users whose 7-day free trial has expired (tier 2 -> tier 1)."""
+    from datetime import datetime, timedelta
+    from sqlmodel import Session, select, col
+    from app.core.db import engine
+    from app.models import User
+
+    interval_seconds = interval_minutes * 60
+
+    while True:
+        try:
+            await asyncio.sleep(interval_seconds)
+            cutoff = datetime.now() - timedelta(days=7)
+            with Session(engine) as session:
+                expired_users = session.exec(
+                    select(User).where(
+                        col(User.signup_dt) < cutoff,
+                        User.tier == 2,
+                        User.product_id == None,  # noqa: E711
+                    )
+                ).all()
+                if expired_users:
+                    for user in expired_users:
+                        user.tier = 1
+                        session.add(user)
+                    session.commit()
+                    logger.info(f"Trial downgrade: {len(expired_users)} user(s) downgraded to tier 1")
+        except asyncio.CancelledError:
+            break
+        except Exception as e:
+            logger.error(f"Error in periodic trial downgrade: {e}")
+            await asyncio.sleep(60)
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     """Application lifespan manager"""
@@ -51,8 +85,12 @@ async def lifespan(app: FastAPI):
             run_periodic_session_cleanup(),
             name="session_cleanup"
         )
+        trial_downgrade_task = asyncio.create_task(
+            run_periodic_trial_downgrade(),
+            name="trial_downgrade"
+        )
         
-        background_tasks.extend([consumer_task, session_cleanup_task])
+        background_tasks.extend([consumer_task, session_cleanup_task, trial_downgrade_task])
         
         yield
         

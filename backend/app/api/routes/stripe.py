@@ -140,6 +140,7 @@ async def handle_checkout_completed(session: SessionDep, data: dict) -> None:
     if product_id:
         old_product_id = user.product_id
         user.product_id = UUID(product_id)
+        user.tier = max(user.tier or 1, 2)
 
         # Record subscription change
         change_type = SubscriptionChangeType.CONVERSION if not old_product_id else SubscriptionChangeType.UPGRADE
@@ -326,6 +327,7 @@ async def handle_subscription_updated(session: SessionDep, data: dict) -> None:
             if product and user.product_id != product.id:
                 old_product_id = user.product_id
                 user.product_id = product.id
+                user.tier = max(user.tier or 1, 2)
 
                 # Determine change type
                 if not old_product_id:
@@ -381,6 +383,9 @@ async def handle_subscription_deleted(session: SessionDep, data: dict) -> None:
         product = session.get(Product, old_product_id)
         if product:
             product_name = product.name
+
+    if (user.tier or 1) < 3:
+        user.tier = 1
 
     # Check if this was a planned downgrade to a specific product (e.g., free plan)
     new_product_id = metadata.get("new_product_id")
