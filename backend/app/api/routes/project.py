@@ -29,6 +29,7 @@ def read_projects(session: SessionDep, current_user: CurrentUser, skip: int = 0,
         video_ids = session.exec(
             select(ProjectVideoAssociation.video_id)
             .where(ProjectVideoAssociation.project_id == project.id)
+            .order_by(ProjectVideoAssociation.video_id)
         ).all()
         
         project_dict = project.model_dump()
@@ -65,6 +66,7 @@ def read_project(session: SessionDep, current_user: CurrentUser, id: str) -> Any
     video_ids = session.exec(
         select(ProjectVideoAssociation.video_id)
         .where(ProjectVideoAssociation.project_id == id)
+        .order_by(ProjectVideoAssociation.video_id)
     ).all()
 
     return ProjectPublic(**project.model_dump(), video_ids=video_ids)
@@ -84,7 +86,20 @@ def create_project(
     session.add(project)
     session.commit()
     session.refresh(project)
-    return project
+    video_ids = []
+    if project_in.video_ids:
+        for video_id in project_in.video_ids:
+            video = session.get(Video, video_id)
+            if not video:
+                raise HTTPException(status_code=404, detail="Video not found")
+            if not user_has_video_access(session, video, current_user):
+                raise HTTPException(status_code=400, detail="Not enough permissions")
+            association = ProjectVideoAssociation(project_id=project.id, video_id=video_id)
+            session.add(association)
+            video_ids.append(video_id)
+        session.commit()
+        session.refresh(project)
+    return ProjectPublic(**project.model_dump(), video_ids=video_ids)
 
 
 
@@ -167,6 +182,7 @@ def add_videos_to_project(
     video_ids = session.exec(
         select(ProjectVideoAssociation.video_id)
         .where(ProjectVideoAssociation.project_id == project_id)
+        .order_by(ProjectVideoAssociation.video_id)
     ).all()
 
     return ProjectPublic(**project.model_dump(), video_ids=video_ids)
@@ -214,6 +230,7 @@ def remove_videos_from_project(
     video_ids = session.exec(
         select(ProjectVideoAssociation.video_id)
         .where(ProjectVideoAssociation.project_id == project_id)
+        .order_by(ProjectVideoAssociation.video_id)
     ).all()
 
     return ProjectPublic(**project.model_dump(), video_ids=video_ids)

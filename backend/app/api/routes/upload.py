@@ -663,7 +663,7 @@ async def process_url_upload_with_progress(
                     container_name=BLOB_CONTAINER,
                     content_type="video/mp4",
                     chunk_size=4 * 1024 * 1024,
-                    max_size_bytes=300 * 1024 * 1024,
+                    max_size_bytes=2 * 1024 * 1024 * 1024, # 2GB
                     progress_callback=on_progress
                 )
             )
