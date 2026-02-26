@@ -36,8 +36,14 @@ async def run_periodic_session_cleanup(interval_minutes: int = 45):
 
 
 async def run_periodic_trial_downgrade(interval_minutes: int = 60):
-    """Downgrade users whose 7-day free trial has expired (tier 2 -> tier 1)."""
+    """Downgrade users whose free trial has expired (tier 2 -> tier 1).
+
+    Trial end is determined by:
+    - trial_ends_at if explicitly set (manual override), OR
+    - signup_dt + 7 days (default)
+    """
     from datetime import datetime, timedelta
+    from sqlalchemy import or_, and_
     from sqlmodel import Session, select, col
     from app.core.db import engine
     from app.models import User
@@ -47,13 +53,17 @@ async def run_periodic_trial_downgrade(interval_minutes: int = 60):
     while True:
         try:
             await asyncio.sleep(interval_seconds)
-            cutoff = datetime.now() - timedelta(days=7)
+            now = datetime.now()
+            default_cutoff = now - timedelta(days=7)
             with Session(engine) as session:
                 expired_users = session.exec(
                     select(User).where(
-                        col(User.signup_dt) < cutoff,
                         User.tier == 2,
                         User.product_id == None,  # noqa: E711
+                        or_(
+                            and_(User.trial_ends_at != None, col(User.trial_ends_at) < now),  # noqa: E711
+                            and_(User.trial_ends_at == None, col(User.signup_dt) < default_cutoff),  # noqa: E711
+                        ),
                     )
                 ).all()
                 if expired_users:

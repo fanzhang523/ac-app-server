@@ -120,6 +120,7 @@ class UserBase(SQLModel):
     )
     tier: int | None = Field(default=1)
     signup_dt: datetime | None = Field(default_factory=datetime.now)
+    trial_ends_at: datetime | None = Field(default=None, description="Manual trial end override; when NULL, defaults to signup_dt + 7 days")
     is_onboarded: bool | None = Field(default=False)
     is_agreement_accepted: bool | None = Field(default=False)
     is_rated: bool | None = Field(default=False)

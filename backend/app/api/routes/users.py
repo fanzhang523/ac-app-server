@@ -189,8 +189,10 @@ def read_user_me(session: SessionDep, current_user: CurrentUser) -> Any:
     ).first()
     user_dict["has_used_trial"] = conversion_record is not None
 
-    # Compute trial status (trial = signup_dt + 7 days, only if no active subscription)
-    trial_end = current_user.signup_dt + timedelta(days=7) if current_user.signup_dt else None
+    # Compute trial status: use manual override if set, otherwise signup_dt + 7 days
+    trial_end = current_user.trial_ends_at or (
+        current_user.signup_dt + timedelta(days=7) if current_user.signup_dt else None
+    )
     is_on_trial = (
         trial_end is not None
         and trial_end > datetime.now()
