@@ -449,6 +449,12 @@ class ProgressHandler:
             session.commit()
             session.refresh(video)
             
+            if status in (TaskStatus.FINISHED, TaskStatus.ERROR):
+                try:
+                    self.redis_client.expire(video_id, 86400)
+                except Exception:
+                    pass
+            
             # If the video just finished, check for group completion
             if video.video_upload_comp_dt and status == TaskStatus.FINISHED:
                 self._check_group_completion_and_send_email(session, video)
