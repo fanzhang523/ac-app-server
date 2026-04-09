@@ -45,7 +45,7 @@ router = APIRouter()
 
 ENVIRONMENT = settings.ENVIRONMENT
 ORCHESTRATOR_APP_URL = "http://172.17.0.1:5000" if ENVIRONMENT == "local" else settings.ORCHESTRATOR_APP_URL
-BLOB_CONTAINER = settings.AZURE_STORAGE_CONTAINER_NAME
+BLOB_CONTAINER = "video-data-dev" if ENVIRONMENT in ("local", "staging") else settings.AZURE_STORAGE_CONTAINER_NAME
 
 
 # =============================================================================

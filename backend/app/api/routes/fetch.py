@@ -10,7 +10,7 @@ from app.core.config import settings
 router = APIRouter()
 
 ENVIRONMENT = settings.ENVIRONMENT
-VIDEO_BLOB_CONTAINER = "video-data-dev" if ENVIRONMENT == "local" else settings.AZURE_STORAGE_CONTAINER_NAME
+VIDEO_BLOB_CONTAINER = "video-data-dev" if ENVIRONMENT in ("local", "staging") else settings.AZURE_STORAGE_CONTAINER_NAME
 AUDIO_BLOB_CONTAINER = "audio-data"
 
 @router.api_route("/videos/{id}/fetch", methods=["GET", "HEAD"])
