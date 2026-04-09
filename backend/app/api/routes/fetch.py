@@ -10,7 +10,7 @@ from app.core.config import settings
 router = APIRouter()
 
 ENVIRONMENT = settings.ENVIRONMENT
-VIDEO_BLOB_CONTAINER = settings.AZURE_STORAGE_CONTAINER_NAME
+VIDEO_BLOB_CONTAINER = "video-data-dev" if ENVIRONMENT == "local" else settings.AZURE_STORAGE_CONTAINER_NAME
 AUDIO_BLOB_CONTAINER = "audio-data"
 
 @router.api_route("/videos/{id}/fetch", methods=["GET", "HEAD"])
@@ -32,6 +32,7 @@ def fetch_file(
         'webvtt': f"{game_id}/{game_id}_sprite.vtt",
         'mask': f"{game_id}/{game_id}-mask.mp4",
         'data': f"{game_id}/{game_id}-data.json",
+        'auto_clipping': f"{game_id}/{game_id}-auto_clipping.json",
     }
     if type not in file_paths:
         error_message = { "status": "error", "data": {"message": "Invalid file type requested"}}

@@ -50,6 +50,10 @@ class VideoType(str, Enum):
     SOURCE = "source"
     CLIP = "clip"
 
+class PipelineType(str, Enum):
+    STANDARD = "standard"
+    AUTO_CLIP = "auto_clip"
+
 class FolderType(str, Enum):
     ROOT = "root"
     CUSTOM = "custom"
@@ -516,6 +520,7 @@ class VideoBase(ItemBase):
     )
     sport_type: SportType | None = Field(default=None, description="Sport category")
     video_type: VideoType = Field(default=VideoType.SOURCE, description="Type of video: source or clip")
+    pipeline_type: PipelineType = Field(default=PipelineType.STANDARD, description="Processing pipeline: standard or auto_clip")
     is_public: bool = Field(default=False)
     upload_group_id: str | None = Field(default=None, max_length=50, index=True, description="Group ID for batch uploads - used to track completion of multi-file uploads")
 

@@ -15,6 +15,7 @@ class QueueType(str, Enum):
     SEGMENTATION = "segmentation"
     DETECTION = "detection"
     DATA_POST_PROCESSING = "data_post_processing"
+    ACTION_SEGMENTATION = "action_segmentation"
 
 class QueueConfig:
     """Configuration for queue settings"""
@@ -28,6 +29,7 @@ class QueueConfig:
         QueueType.SEGMENTATION: settings.RABBITMQ_SEGMENTATION_QUEUE,
         QueueType.DETECTION: settings.RABBITMQ_DETECTION_QUEUE,
         QueueType.DATA_POST_PROCESSING: settings.RABBITMQ_DATA_POST_PROCESSING_QUEUE,
+        QueueType.ACTION_SEGMENTATION: settings.RABBITMQ_ACTION_SEGMENTATION_QUEUE,
     }
     
     # Task to queue mapping
@@ -36,7 +38,8 @@ class QueueConfig:
         'tracking': QUEUE_NAMES[QueueType.TRACKING],
         'segmentation': QUEUE_NAMES[QueueType.SEGMENTATION],
         'detection': QUEUE_NAMES[QueueType.DETECTION],
-        'data_post_processing': QUEUE_NAMES[QueueType.DATA_POST_PROCESSING]
+        'data_post_processing': QUEUE_NAMES[QueueType.DATA_POST_PROCESSING],
+        'action_segmentation': QUEUE_NAMES[QueueType.ACTION_SEGMENTATION],
     }
     
     @classmethod

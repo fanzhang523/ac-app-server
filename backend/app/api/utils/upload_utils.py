@@ -113,7 +113,7 @@ def get_source_video_processing_status() -> Dict[str, str]:
     Get video_processing_status for source videos.
     Source videos get sprite/thumbnail generation via source_processing,
     but no transcoding or AI processing. Their clips are processed separately.
-    
+
     Returns:
         Dictionary of processing status for source videos
     """
@@ -125,5 +125,20 @@ def get_source_video_processing_status() -> Dict[str, str]:
         "data_post_processing": "skipped",  # No AI processing
         "source_processing": "starting",  # Sprite/thumbnail generation
         "overall": "Source video sprite generation started"
+    }
+
+
+def get_auto_clipping_data_to_load() -> List[Dict[str, any]]:
+    """video_data_to_load for the auto-clipping pipeline (expandable)."""
+    return [
+        {"type": "action_segmentation", "required": True, "status": ProcessingStatus.PENDING.value},
+    ]
+
+
+def get_auto_clipping_processing_status() -> Dict[str, str]:
+    """video_processing_status for the auto-clipping pipeline (expandable)."""
+    return {
+        "action_segmentation": "pending",
+        "overall": "Auto clipping started",
     }
 

@@ -25,6 +25,7 @@ from app.api.routes import (
     cloud_download,
     youtube,
     stripe,
+    auto_clipping,
 )
 
 api_router = APIRouter()
@@ -52,3 +53,4 @@ api_router.include_router(oauth.router, tags=["oauth"])
 api_router.include_router(cloud_download.router, tags=["cloud-download"])
 api_router.include_router(youtube.router, tags=["youtube"])
 api_router.include_router(stripe.router, prefix="/stripe", tags=["stripe"])
+api_router.include_router(auto_clipping.router, tags=["auto-clipping"])

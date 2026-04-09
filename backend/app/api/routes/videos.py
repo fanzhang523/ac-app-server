@@ -8,7 +8,7 @@ from sqlmodel import func, select
 from sqlalchemy import and_, asc, desc
 
 from app.api.deps import CurrentUser, SessionDep
-from app.models import Video, VideoCreate, VideoPublic, VideosPublic, VideoUpdate, Message, Tag, VideoTagAssociation, Project, ProjectVideoAssociation, User, TeamMembership, ProjectMode, VideoType
+from app.models import Video, VideoCreate, VideoPublic, VideosPublic, VideoUpdate, Message, Tag, VideoTagAssociation, Project, ProjectVideoAssociation, User, TeamMembership, ProjectMode, VideoType, PipelineType
 from app.tools.azure import upload_file_to_blob_storage
 
 
@@ -24,6 +24,7 @@ def read_videos(
     limit: int = Query(50, le=100),
     folder_id: int | None = Query(None, description="Filter by folder ID, use 'null' for unassigned videos"),
     video_type: VideoType | None = Query(None, description="Filter by video type (source or clip)"),
+    pipeline_type: PipelineType = Query(PipelineType.STANDARD, description="Filter by pipeline type (standard or auto_clip)"),
     sort_by: Literal['id', 'created_at', 'title'] | None = Query(None, description="Sort by field: 'id', 'created_at', or 'title'"),
     sort_order: Literal['asc', 'desc'] | None = Query(None, description="Sort order: 'asc' or 'desc'"),
     search_text: str | None = Query(None, description="Search query text"),
@@ -78,6 +79,10 @@ def read_videos(
             count_statement = count_statement.where(Video.video_type == video_type)
             statement = statement.where(Video.video_type == video_type)
         
+        # Apply pipeline type filter
+        count_statement = count_statement.where(Video.pipeline_type == pipeline_type)
+        statement = statement.where(Video.pipeline_type == pipeline_type)
+        
         # Apply search filter
         if search_text and search_field:
             if search_field == 'title':
@@ -120,6 +125,10 @@ def read_videos(
         if video_type is not None:
             count_statement = count_statement.where(Video.video_type == video_type)
             statement = statement.where(Video.video_type == video_type)
+        
+        # Apply pipeline type filter
+        count_statement = count_statement.where(Video.pipeline_type == pipeline_type)
+        statement = statement.where(Video.pipeline_type == pipeline_type)
         
         # Apply search filter
         if search_text and search_field:
@@ -234,6 +243,29 @@ def user_has_video_access(session: SessionDep, video: Video, user: User, project
         return len(common_teams) > 0
     
     return False
+
+
+@router.get("/by-game-id/{game_id}", response_model=VideoPublic)
+def read_video_by_game_id(session: SessionDep, current_user: CurrentUser, game_id: str) -> Any:
+    """
+    Get video by game_id (the UUID-based identifier used in blob storage).
+    """
+    video = session.exec(select(Video).where(Video.game_id == game_id)).first()
+
+    if not video:
+        raise HTTPException(status_code=404, detail="Video not found")
+
+    if not (video.is_public or user_has_video_access(session, video, current_user)):
+        raise HTTPException(status_code=403, detail="Not enough permissions")
+
+    tags_statement = (
+        select(Tag)
+        .join(VideoTagAssociation, VideoTagAssociation.tag_id == Tag.id)
+        .where(VideoTagAssociation.video_id == video.id)
+    )
+    tags = session.exec(tags_statement).all()
+    tag_names = [tag.name for tag in tags]
+    return VideoPublic(**video.model_dump(), tag_names=tag_names)
 
 
 @router.get("/{id}", response_model=VideoPublic)
